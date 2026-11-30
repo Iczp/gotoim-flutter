@@ -117,7 +117,9 @@ enum SignalRCommand {
   memberRemoved('member-removed@session'),
   memberAdded('member-added@session'),
   memberUpdated('member-updated@session'),
-  sessionTyping('typing@session');
+  sessionTyping('typing@session'),
+  callInvited('call.invited@rtc'),
+  callEnded('call.ended@rtc');
 
   const SignalRCommand(this.value);
   final String value;

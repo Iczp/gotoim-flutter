@@ -1,10 +1,22 @@
-import 'package:dio/dio.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+
+import '../../../app/application_providers.dart';
+import '../../../core/network/api_client.dart';
+
 import 'call_models.dart';
 
-class CallApi {
-  CallApi(this._dio);
+final callApiProvider = Provider<CallApi>(
+  (ref) => CallApi(ref.watch(apiClientProvider)),
+);
 
-  final Dio _dio;
+class CallApi {
+  CallApi(this._client);
+
+  final ApiClient _client;
+
+  Future<Map<String, dynamic>> active(String sessionId) => _client.get(
+    '/api/chat/call/active', query: {'sessionId': sessionId},
+  );
 
   Future<CallJoinResultDto> invite({
     required String requestId,
@@ -15,7 +27,7 @@ class CallApi {
     required List<String> targetSessionUnitIds,
     String? callId,
   }) async {
-    final resp = await _dio.post<Map<String, dynamic>>(
+    final resp = await _client.post<Map<String, dynamic>>(
       '/api/chat/call/invite',
       data: {
         'requestId': requestId,
@@ -27,7 +39,7 @@ class CallApi {
         if (callId != null) 'callId': callId,
       },
     );
-    return CallJoinResultDto.fromJson(resp.data ?? const {});
+    return CallJoinResultDto.fromJson(resp);
   }
 
   Future<CallJoinResultDto> accept({
@@ -36,7 +48,7 @@ class CallApi {
     required String sessionUnitId,
     required int inviteRound,
   }) async {
-    final resp = await _dio.post<Map<String, dynamic>>(
+    final resp = await _client.post<Map<String, dynamic>>(
       '/api/chat/call/accept',
       data: {
         'requestId': requestId,
@@ -45,7 +57,7 @@ class CallApi {
         'inviteRound': inviteRound,
       },
     );
-    return CallJoinResultDto.fromJson(resp.data ?? const {});
+    return CallJoinResultDto.fromJson(resp);
   }
 
   Future<void> reject({
@@ -55,7 +67,7 @@ class CallApi {
     required int inviteRound,
     String? reason,
   }) async {
-    await _dio.post<void>(
+    await _client.post<void>(
       '/api/chat/call/reject',
       data: {
         'requestId': requestId,
@@ -72,7 +84,7 @@ class CallApi {
     required String callId,
     required String sessionUnitId,
   }) async {
-    await _dio.post<void>(
+    await _client.post<void>(
       '/api/chat/call/hangup',
       data: {
         'requestId': requestId,
@@ -86,21 +98,21 @@ class CallApi {
     required String callId,
     required String sessionUnitId,
   }) async {
-    final resp = await _dio.post<Map<String, dynamic>>(
+    final resp = await _client.post<Map<String, dynamic>>(
       '/api/chat/call/heartbeat',
       data: {'callId': callId, 'sessionUnitId': sessionUnitId},
     );
-    return CallHeartbeatResultDto.fromJson(resp.data ?? const {});
+    return CallHeartbeatResultDto.fromJson(resp);
   }
 
   Future<CallJoinResultDto> refreshToken({
     required String callId,
     required String sessionUnitId,
   }) async {
-    final resp = await _dio.post<Map<String, dynamic>>(
+    final resp = await _client.post<Map<String, dynamic>>(
       '/api/chat/call/refresh-token',
       data: {'callId': callId, 'sessionUnitId': sessionUnitId},
     );
-    return CallJoinResultDto.fromJson(resp.data ?? const {});
+    return CallJoinResultDto.fromJson(resp);
   }
 }

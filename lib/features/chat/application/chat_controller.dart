@@ -828,9 +828,9 @@ class ChatController extends ChangeNotifier implements ChatComposerController {
     } catch (exception, stackTrace) {
       if (_isDisposed) return;
       if (exception is ApiException && exception.statusCode == 403) {
-        hasMore = false;
+        error = exception;
         debugPrint(
-          '[loadMore][FORBIDDEN] session=$sessionUnitId Server denied history access (403). Marked hasMore=false.',
+          '[loadMore][FORBIDDEN] session=$sessionUnitId Server denied history access (403). Keep hasMore=$hasMore for retry after auth/session refresh.',
         );
       } else {
         error = exception;

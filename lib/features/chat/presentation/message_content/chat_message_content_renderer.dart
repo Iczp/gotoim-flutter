@@ -62,6 +62,14 @@ class ChatMessageContentRenderer extends StatelessWidget {
   final int? rootMessageId;
   final ChatMessagePresentation presentation;
 
+  String get _callSummary {
+    final content = message.content;
+    final type = content['mediaType'] ?? content['MediaType'];
+    final seconds = content['durationSeconds'] ?? content['DurationSeconds'];
+    final label = type == 2 ? '视频通话' : '语音通话';
+    return seconds is num && seconds > 0 ? '$label · $seconds 秒' : label;
+  }
+
   @override
   Widget build(BuildContext context) => switch (message.messageType) {
     _ when message.isDeleted => const Text('引用的消息已删除'),
@@ -73,7 +81,7 @@ class ChatMessageContentRenderer extends StatelessWidget {
         const SizedBox(width: 6),
         Flexible(
           child: Text(
-            message.content.toString().isNotEmpty ? message.content.toString() : '[音视频通话]',
+            _callSummary,
             maxLines: 2,
             overflow: TextOverflow.ellipsis,
           ),
