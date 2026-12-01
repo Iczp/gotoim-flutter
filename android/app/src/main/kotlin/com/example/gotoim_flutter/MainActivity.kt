@@ -1,12 +1,20 @@
 package com.example.gotoim_flutter
 
+import android.app.PictureInPictureParams
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.content.pm.PackageManager
+import android.content.res.Configuration
 import android.net.Uri
 import android.os.Build
+import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.os.ResultReceiver
 import android.util.Log
+import android.util.Rational
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.android.RenderMode
 import io.flutter.embedding.engine.FlutterEngine
@@ -21,10 +29,42 @@ class MainActivity : FlutterActivity() {
     companion object {
         private const val TAG = "MainActivity"
         private const val CHANNEL_NAME = "com.gotoim.task_manager"
+        private const val CALL_PIP_CHANNEL = "com.gotoim.call_pip"
     }
 
     private var nativeDevicePlugin: NativeDevicePlugin? = null
     private var taskManagerChannel: MethodChannel? = null
+    private var callPipChannel: MethodChannel? = null
+    private var callPipActive = false
+    private var callPipVideo = false
+
+    private fun canUseCallPip(): Boolean =
+        Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+            packageManager.hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE)
+
+    private fun callPipParams(): PictureInPictureParams {
+        val builder = PictureInPictureParams.Builder()
+            .setAspectRatio(Rational(16, if (callPipVideo) 9 else 7))
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            builder.setAutoEnterEnabled(callPipActive)
+                .setSeamlessResizeEnabled(callPipVideo)
+        }
+        return builder.build()
+    }
+
+    override fun onUserLeaveHint() {
+        super.onUserLeaveHint()
+        if (callPipActive && canUseCallPip() &&
+            Build.VERSION.SDK_INT < Build.VERSION_CODES.S && !isInPictureInPictureMode
+        ) {
+            enterPictureInPictureMode(callPipParams())
+        }
+    }
+
+    override fun onPictureInPictureModeChanged(inPip: Boolean, newConfig: Configuration) {
+        super.onPictureInPictureModeChanged(inPip, newConfig)
+        callPipChannel?.invokeMethod("modeChanged", inPip)
+    }
 
     private val taskReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
@@ -52,6 +92,49 @@ class MainActivity : FlutterActivity() {
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+
+        callPipChannel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, CALL_PIP_CHANNEL)
+        callPipChannel?.setMethodCallHandler { call, result ->
+            if (call.method == "startScreenShareService") {
+                // Android 14+ requires the projection consent before starting this service.
+                if (call.argument<Boolean>("beforeConsent") == true &&
+                    Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                    result.success(false)
+                    return@setMethodCallHandler
+                }
+                val ready = object : ResultReceiver(Handler(Looper.getMainLooper())) {
+                    override fun onReceiveResult(resultCode: Int, resultData: Bundle?) {
+                        if (resultCode == 0) result.success(true)
+                        else result.error("PROJECTION_SERVICE_FAILED", "Unable to start screen sharing", null)
+                    }
+                }
+                val service = Intent(this, CallScreenShareService::class.java)
+                    .putExtra(CallScreenShareService.EXTRA_READY, ready)
+                try {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) startForegroundService(service)
+                    else startService(service)
+                } catch (error: RuntimeException) {
+                    Log.w(TAG, "Unable to request media projection service", error)
+                    result.error("PROJECTION_SERVICE_FAILED", "Unable to start screen sharing", null)
+                }
+                return@setMethodCallHandler
+            }
+            if (call.method == "stopScreenShareService") {
+                stopService(Intent(this, CallScreenShareService::class.java))
+                result.success(null)
+                return@setMethodCallHandler
+            }
+            if (call.method != "setActive") {
+                result.notImplemented()
+                return@setMethodCallHandler
+            }
+            if (canUseCallPip()) {
+                callPipActive = call.argument<Boolean>("active") == true
+                callPipVideo = call.argument<Boolean>("video") == true
+                setPictureInPictureParams(callPipParams())
+            }
+            result.success(null)
+        }
 
         // Register Native / Device capabilities plugin
         nativeDevicePlugin = NativeDevicePlugin.register(flutterEngine, applicationContext, this)
@@ -135,6 +218,9 @@ class MainActivity : FlutterActivity() {
     }
 
     override fun onDestroy() {
+        stopService(Intent(this, CallScreenShareService::class.java))
+        callPipChannel?.setMethodCallHandler(null)
+        callPipChannel = null
         try {
             unregisterReceiver(taskReceiver)
         } catch (_: Exception) {}

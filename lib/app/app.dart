@@ -1,3 +1,4 @@
+import '../features/call/presentation/call_host.dart';
 import '../core/localization/app_localization.dart';
 import 'dart:async';
 
@@ -158,6 +159,7 @@ class _GotoImAppState extends ConsumerState<GotoImApp>
               children: [
                 child ?? const SizedBox.shrink(),
                 FloatingWindowLayer(manager: manager),
+                CallHost(key: callHostKey),
               ],
             ),
           ),

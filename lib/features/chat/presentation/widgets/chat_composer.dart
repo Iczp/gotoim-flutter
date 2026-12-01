@@ -36,6 +36,8 @@ class ChatComposer extends ConsumerStatefulWidget {
     required this.quoteContentBuilder,
     this.onOpenAppearancePanel,
     this.onComposeTemplate,
+    this.onAudioCall,
+    this.onVideoCall,
     this.useGlass = false,
     this.hasBackground = false,
     this.isDesktop = false,
@@ -52,6 +54,8 @@ class ChatComposer extends ConsumerStatefulWidget {
   final Widget Function(ChatMessage quote) quoteContentBuilder;
   final Future<void> Function()? onOpenAppearancePanel;
   final Future<void> Function()? onComposeTemplate;
+  final VoidCallback? onAudioCall;
+  final VoidCallback? onVideoCall;
   final bool useGlass;
   final bool hasBackground;
   final bool isDesktop;
@@ -755,6 +759,28 @@ class ChatComposerState extends ConsumerState<ChatComposer>
                         ),
                       ),
                     ),
+                  if (!_voiceMode && widget.onAudioCall != null)
+                    SizedBox(
+                      width: inputControlHeight,
+                      height: inputControlHeight,
+                      child: IconButton(
+                        tooltip: '语音通话',
+                        onPressed: widget.onAudioCall,
+                        padding: EdgeInsets.zero,
+                        icon: const Icon(Icons.call_outlined, size: 24),
+                      ),
+                    ),
+                  if (!_voiceMode && widget.onVideoCall != null)
+                    SizedBox(
+                      width: inputControlHeight,
+                      height: inputControlHeight,
+                      child: IconButton(
+                        tooltip: '视频通话',
+                        onPressed: widget.onVideoCall,
+                        padding: EdgeInsets.zero,
+                        icon: const Icon(Icons.videocam_outlined, size: 24),
+                      ),
+                    ),
                   if (!_voiceMode)
                     ValueListenableBuilder<TextEditingValue>(
                       valueListenable: widget.input,
@@ -1274,6 +1300,22 @@ class ChatComposerState extends ConsumerState<ChatComposer>
                 tooltip: '设置聊天背景',
                 onPressed: widget.onOpenAppearancePanel!,
               ),
+            if (widget.onAudioCall != null) ...[
+              const SizedBox(width: 4),
+              _DesktopToolIcon(
+                icon: Icons.call_outlined,
+                tooltip: '语音通话',
+                onPressed: widget.onAudioCall!,
+              ),
+            ],
+            if (widget.onVideoCall != null) ...[
+              const SizedBox(width: 4),
+              _DesktopToolIcon(
+                icon: Icons.videocam_outlined,
+                tooltip: '视频通话',
+                onPressed: widget.onVideoCall!,
+              ),
+            ],
           ],
         ),
       ),

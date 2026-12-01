@@ -12,6 +12,7 @@ import '../../../core/services/window_service.dart';
 import '../../../core/widgets/app_toast.dart';
 import '../../chat/data/models/chat_message.dart';
 import '../data/models/session_summary.dart';
+import '../data/models/session_summary_helpers.dart';
 import 'active_chat_registry.dart';
 import 'message_alert_settings.dart';
 
@@ -78,10 +79,9 @@ class MessageAlertCoordinator {
     await _notifications.show(
       LocalNotificationRequest(
         id: message.serverId ?? message.localId.hashCode.abs(),
-        channelId:
-            settings.soundEnabled || settings.vibrationEnabled
-                ? 'chat_messages_alert'
-                : 'chat_messages_silent',
+        channelId: settings.soundEnabled || settings.vibrationEnabled
+            ? 'chat_messages_alert'
+            : 'chat_messages_silent',
         channelName: '聊天消息',
         title: title,
         body: body,
@@ -111,71 +111,70 @@ class MessageAlertCoordinator {
     _dismissForegroundBanner();
     late final OverlayEntry entry;
     entry = OverlayEntry(
-      builder:
-          (context) => Positioned(
-            top: 8,
-            left: 12,
-            right: 12,
-            child: Material(
-              color: Colors.transparent,
-              child: SafeArea(
-                bottom: false,
-                child: Card(
-                  margin: EdgeInsets.zero,
-                  elevation: 8,
-                  clipBehavior: Clip.antiAlias,
-                  child: InkWell(
-                    onTap: () {
-                      _dismissForegroundBanner();
-                      _openChat(message.sessionUnitId, message.ownerId, title);
-                    },
-                    child: Padding(
-                      padding: const EdgeInsets.fromLTRB(16, 12, 8, 12),
-                      child: Row(
-                        children: <Widget>[
-                          const Icon(Icons.chat_bubble_outline_rounded),
-                          const SizedBox(width: 12),
-                          Expanded(
-                            child: Column(
-                              mainAxisSize: MainAxisSize.min,
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: <Widget>[
-                                Text(
-                                  title,
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: const TextStyle(
-                                    fontWeight: FontWeight.w700,
-                                  ),
-                                ),
-                                const SizedBox(height: 2),
-                                Text(
-                                  body,
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                ),
-                              ],
+      builder: (context) => Positioned(
+        top: 8,
+        left: 12,
+        right: 12,
+        child: Material(
+          color: Colors.transparent,
+          child: SafeArea(
+            bottom: false,
+            child: Card(
+              margin: EdgeInsets.zero,
+              elevation: 8,
+              clipBehavior: Clip.antiAlias,
+              child: InkWell(
+                onTap: () {
+                  _dismissForegroundBanner();
+                  _openChat(message.sessionUnitId, message.ownerId, title);
+                },
+                child: Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 12, 8, 12),
+                  child: Row(
+                    children: <Widget>[
+                      const Icon(Icons.chat_bubble_outline_rounded),
+                      const SizedBox(width: 12),
+                      Expanded(
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: <Widget>[
+                            Text(
+                              title,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(
+                                fontWeight: FontWeight.w700,
+                              ),
                             ),
-                          ),
-                          TextButton(
-                            onPressed: () {
-                              _dismissForegroundBanner();
-                              _openChat(
-                                message.sessionUnitId,
-                                message.ownerId,
-                                title,
-                              );
-                            },
-                            child: const Text('查看'),
-                          ),
-                        ],
+                            const SizedBox(height: 2),
+                            Text(
+                              body,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                          ],
+                        ),
                       ),
-                    ),
+                      TextButton(
+                        onPressed: () {
+                          _dismissForegroundBanner();
+                          _openChat(
+                            message.sessionUnitId,
+                            message.ownerId,
+                            title,
+                          );
+                        },
+                        child: const Text('查看'),
+                      ),
+                    ],
                   ),
                 ),
               ),
             ),
           ),
+        ),
+      ),
     );
     _foregroundBanner = entry;
     overlay.insert(entry);
@@ -192,10 +191,11 @@ class MessageAlertCoordinator {
     _foregroundBanner = null;
   }
 
-  String _preview(ChatMessage message) =>
-      message.text.trim().isEmpty
-          ? '[${message.messageType}]'
-          : message.text.trim();
+  String _preview(ChatMessage message) => message.messageType == 20
+      ? formatCallSummary(message.content, fallbackName: message.senderName)
+      : message.text.trim().isEmpty
+      ? '[${message.messageType}]'
+      : message.text.trim();
 
   void _openNotificationTarget(LocalNotificationTapEvent event) {
     try {

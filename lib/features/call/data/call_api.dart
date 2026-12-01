@@ -14,8 +14,8 @@ class CallApi {
 
   final ApiClient _client;
 
-  Future<Map<String, dynamic>> active(String sessionId) => _client.get(
-    '/api/chat/call/active', query: {'sessionId': sessionId},
+  Future<Map<String, dynamic>> active([String? sessionId]) => _client.get(
+    '/api/chat/call/active', query: {if (sessionId != null) 'sessionId': sessionId},
   );
 
   Future<CallJoinResultDto> invite({

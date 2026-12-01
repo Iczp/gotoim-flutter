@@ -24,7 +24,6 @@ import '../../../core/config/app_environment.dart';
 import '../../../core/media/media_preview.dart';
 import '../../../core/media/image_provider_factory.dart';
 import '../../../core/network/api_exception.dart';
-import '../../../core/realtime/signalr_gateway.dart';
 import '../../../core/theme/app_theme_tokens.dart';
 import '../../../core/theme/chat_appearance_controller.dart';
 import '../../../core/utils/api_url_resolver.dart';
@@ -49,7 +48,6 @@ import '../../announcement/presentation/widgets/pinned_announcement_banner.dart'
 import '../../session/application/session_list_controller.dart';
 import '../../session/data/session_change_bus.dart';
 import '../../session/presentation/chat_object_avatar.dart';
-import '../../auth/application/auth_controller.dart';
 import '../../call_center/application/call_center_controller.dart';
 import 'message_content/chat_message_content_renderer.dart';
 import 'message_content/chat_message_presentation.dart';
@@ -65,8 +63,9 @@ import 'widgets/chat_selection_bar.dart';
 import 'widgets/chat_sync_status_pill.dart';
 import 'widgets/chat_text_selection_sheet.dart';
 import '../../call/data/call_api.dart';
-import '../../call/data/call_models.dart';
-import '../../call/presentation/call_room_page.dart';
+import '../../auth/application/auth_controller.dart' show signalRGatewayProvider;
+import '../../call/presentation/call_host.dart';
+import '../../call/presentation/call_dial_page.dart';
 import 'widgets/chat_title_bar.dart';
 import 'widgets/chat_transfer_sheet.dart';
 import 'widgets/half_screen_chat_sheet.dart';
@@ -193,9 +192,6 @@ class _ChatPageState extends ConsumerState<ChatPage>
   final Stopwatch _pageStopwatch = Stopwatch();
   double _bottomBarHeight = 0;
   final Set<String> _recallingMessageIds = <String>{};
-  StreamSubscription<SignalRAppEvent>? _callSignals;
-  String? _lastInviteKey;
-
   String get _appearanceWindowId => 'chat-appearance:${widget.sessionUnitId}';
 
   /// 全局活跃的 ChatPage 实例追踪，用于检测路由堆叠/实例泄露
@@ -205,14 +201,6 @@ class _ChatPageState extends ConsumerState<ChatPage>
   @override
   void initState() {
     super.initState();
-    _callSignals = ref.read(signalRGatewayProvider).events.listen((event) {
-      if (event is SignalRCommandEvent && event.command == SignalRCommand.callInvited) {
-        unawaited(_showIncomingCall(event.payload));
-      } else if (event is SignalRConnectionEvent && event.state == SignalRConnectionState.connected) {
-        unawaited(_recoverIncomingCall());
-      }
-    });
-    WidgetsBinding.instance.addPostFrameCallback((_) => unawaited(_recoverIncomingCall()));
     _pageStopwatch.start();
     _activeInstanceCount++;
     final isDuplicate = _activeSessionUnitIds.contains(widget.sessionUnitId);
@@ -262,7 +250,6 @@ class _ChatPageState extends ConsumerState<ChatPage>
 
   @override
   void dispose() {
-    unawaited(_callSignals?.cancel());
     _activeInstanceCount = (_activeInstanceCount - 1).clamp(0, 9999);
     _activeSessionUnitIds.remove(widget.sessionUnitId);
     debugPrint(
@@ -305,143 +292,70 @@ class _ChatPageState extends ConsumerState<ChatPage>
   }
 
   bool _callInProgress = false;
-
-  Future<void> _recoverIncomingCall() async {
-    final sessionId = controller.friend?.sessionId;
-    if (!mounted || _callInProgress || sessionId == null || sessionId.isEmpty) return;
-    try {
-      final snapshot = await ref.read(callApiProvider).active(sessionId);
-      final invites = snapshot['incomingCalls'];
-      if (!mounted || invites is! List) return;
-      for (final invite in invites) {
-        if (invite is Map && invite['mySessionUnitId'] == widget.sessionUnitId) {
-          await _showIncomingCall({...invite, 'targetUnitIds': [widget.sessionUnitId]});
-          break;
-        }
-      }
-    } on ApiException {
-      // The next realtime connection or direct invitation can recover the state.
-    }
-  }
-
-  Future<void> _showIncomingCall(Object? payload) async {
-    if (!mounted || _callInProgress || payload is! Map) return;
-    final targets = payload['targetUnitIds'];
-    final callId = payload['callId'];
-    final round = payload['inviteRound'];
-    final expires = payload['expireAt'];
-    if (targets is! List || !targets.contains(widget.sessionUnitId) ||
-        callId is! String || round is! int ||
-        (expires is num && expires <= DateTime.now().millisecondsSinceEpoch)) {
-      return;
-    }
-    final key = '$callId:$round';
-    if (_lastInviteKey == key) return;
-    _lastInviteKey = key;
-    debugPrint('[RTC] incoming callId=$callId round=$round');
-    _callInProgress = true;
-    final api = ref.read(callApiProvider);
-    final requestId = DateTime.now().microsecondsSinceEpoch.toString();
-    Timer? expiryTimer;
-    try {
-      unawaited(SystemSound.play(SystemSoundType.alert));
-      final navigator = Navigator.of(context, rootNavigator: true);
-      final dialog = DialogRoute<bool>(
-        context: context,
-        barrierDismissible: false,
-        builder: (context) => AlertDialog(
-          title: Text(payload['mediaType'] == 2 ? '视频来电' : '语音来电'),
-          actions: [
-            TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('拒绝')),
-            FilledButton(onPressed: () => Navigator.pop(context, true), child: const Text('接听')),
-          ],
-        ),
-      );
-      if (expires is num) {
-        expiryTimer = Timer(
-          Duration(milliseconds: expires.toInt() - DateTime.now().millisecondsSinceEpoch),
-          () { if (dialog.isActive) navigator.removeRoute(dialog); },
-        );
-      }
-      final answer = await navigator.push(dialog);
-      if (!mounted) return;
-      if (answer == null) return;
-      if (!answer) {
-        await api.reject(requestId: requestId, callId: callId, sessionUnitId: widget.sessionUnitId, inviteRound: round);
-        return;
-      }
-      final result = await api.accept(requestId: requestId, callId: callId, sessionUnitId: widget.sessionUnitId, inviteRound: round);
-      if (mounted) await _openCallRoom(result);
-    } catch (error) {
-      final failure = error is ApiException ? error : null;
-      final handled = failure?.code == 'Call:AlreadyHandled';
-      debugPrint('[RTC] incoming action failed callId=$callId round=$round '
-          'status=${failure?.statusCode} code=${failure?.code}');
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-          content: Text(handled ? '来电已处理或已过期' : '处理来电失败，请重试'),
-        ));
-      }
-    } finally {
-      expiryTimer?.cancel();
-      _callInProgress = false;
-    }
-  }
-
-  Future<void> _openCallRoom(CallJoinResultDto result) async {
-    debugPrint('[RTC] open room callId=${result.callId} epoch=${result.roomEpoch}');
-    final api = ref.read(callApiProvider);
-    final unitId = widget.sessionUnitId;
-    final requestId = DateTime.now().microsecondsSinceEpoch.toString();
-    final ended = ref.read(signalRGatewayProvider).events.where((event) {
-      if (event is! SignalRCommandEvent || event.command != SignalRCommand.callEnded) return false;
-      final payload = event.payload;
-      return payload is Map && payload['callId'] == result.callId;
-    });
-    await Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => CallRoomPage(
-      joinResult: result,
-      onHangup: () => api.hangup(requestId: requestId, callId: result.callId, sessionUnitId: unitId),
-      heartbeat: () => api.heartbeat(callId: result.callId, sessionUnitId: unitId),
-      refreshCredentials: () => api.refreshToken(callId: result.callId, sessionUnitId: unitId),
-      ended: ended,
-    )));
-  }
-
   Future<void> _startCall({required int mediaType}) async {
-    if (_callInProgress) return;
+    if (_callInProgress || callHostKey.currentState?.busy == true) return;
     _callInProgress = true;
+    final callApi = ref.read(callApiProvider);
+    final peerName = controller.friend?.title ?? '对方';
+    final peerAvatarUrl = resolveApiUrl(
+      controller.friend?.avatarUrl,
+      ref.read(appEnvironmentProvider).apiBaseUrl,
+    );
     try {
-      final callApi = ref.read(callApiProvider);
-      if (controller.friend?.sessionId?.isNotEmpty != true) {
-        await controller.refreshSessionDetail();
-      }
-      if (!mounted) return;
-      final sessionId = controller.friend?.sessionId;
-      if (sessionId == null || sessionId.isEmpty) {
-        throw const ApiException('会话资料尚未加载');
-      }
-      final result = await callApi.invite(
-        requestId: DateTime.now().microsecondsSinceEpoch.toString(),
-        sessionId: sessionId,
-        senderSessionUnitId: widget.sessionUnitId,
-        callMode: 1,
-        mediaType: mediaType,
-        targetSessionUnitIds: const <String>[],
-      );
-      if (!mounted) return;
-      await _openCallRoom(result);
-    } catch (error) {
-      final failure = error is ApiException ? error : null;
-      final busy = failure?.code == 'Call:AlreadyBusy';
-      debugPrint(
-        '[CallApi] POST /api/chat/call/invite '
-        'status=${failure?.statusCode} code=${busy ? 'Call:AlreadyBusy' : '-'}',
-      );
-      if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(busy ? '当前身份或对方正在通话，请稍后重试' : '发起通话失败，请稍后重试'),
+      final group = controller.isGroupSession;
+      final targets = group ? await pickGroupCallMembers(context, ref, widget.sessionUnitId) : const <String>[];
+      if (!mounted || targets == null) return;
+      await Navigator.of(context, rootNavigator: true).push(MaterialPageRoute<void>(
+        builder: (_) => CallDialPage(
+          peerName: peerName,
+          peerAvatarUrl: peerAvatarUrl,
+          mediaType: mediaType,
+          invite: () async {
+            if (controller.friend?.sessionId?.isNotEmpty != true) {
+              await controller.refreshSessionDetail();
+            }
+            final sessionId = controller.friend?.sessionId;
+            if (sessionId == null || sessionId.isEmpty) {
+              throw const ApiException('会话资料尚未加载');
+            }
+            return callApi.invite(
+              requestId: DateTime.now().microsecondsSinceEpoch.toString(),
+              sessionId: sessionId,
+              senderSessionUnitId: widget.sessionUnitId,
+              callMode: group ? 2 : 1,
+              mediaType: mediaType,
+              targetSessionUnitIds: targets,
+            );
+          },
+          onJoined: (result) async {
+            await callHostKey.currentState?.openRoom(
+              result, widget.sessionUnitId, peerName, peerAvatarUrl, replace: true,
+            );
+          },
+          onCancelAfterJoined: (result) => callApi.hangup(
+            requestId: DateTime.now().microsecondsSinceEpoch.toString(),
+            callId: result.callId,
+            sessionUnitId: widget.sessionUnitId,
+          ),
+          onError: (error) {
+            final failure = error is ApiException ? error : null;
+            final busy = failure?.code == 'Call:AlreadyBusy';
+            debugPrint(
+              '[CallApi] POST /api/chat/call/invite '
+              'status=${failure?.statusCode} code=${busy ? 'Call:AlreadyBusy' : '-'}',
+            );
+            if (!mounted) return;
+            ScaffoldMessenger.of(context).showSnackBar(
+              SnackBar(
+                content: Text(busy ? '当前身份或对方正在通话，请稍后重试' : '发起通话失败，请稍后重试'),
+              ),
+            );
+          },
         ),
+      ));
+    } on ApiException {
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('无法加载群成员，请重试')),
       );
     } finally {
       _callInProgress = false;
@@ -541,8 +455,8 @@ class _ChatPageState extends ConsumerState<ChatPage>
               onOpenSettings: _openChatSettings,
               onOpenHistory: _openHalfScreenHistory,
               onOpenAiRuns: _openAiRunTimeline,
-              onAudioCall: () => _startCall(mediaType: 1),
-              onVideoCall: () => _startCall(mediaType: 2),
+              onAudioCall: null,
+              onVideoCall: null,
               onPopOut:
                   widget.onPopOut ??
                   () {
@@ -796,6 +710,8 @@ class _ChatPageState extends ConsumerState<ChatPage>
         isDesktop: widget.isDesktop,
         quoteContentBuilder: (quote) => _buildQuotedContent(quote, _mediaItems),
         onOpenAppearancePanel: _openAppearancePanel,
+        onAudioCall: () => _startCall(mediaType: 1),
+        onVideoCall: () => _startCall(mediaType: 2),
       ),
     );
   }

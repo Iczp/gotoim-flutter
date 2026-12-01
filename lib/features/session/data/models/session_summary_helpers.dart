@@ -80,9 +80,55 @@ String messageContentText(Map<String, dynamic> message) {
     10 || 12 => content['title']?.toString() ?? '',
     11 => _articlePreview(message['content']),
     13 => stripMessageTags(templateFallbackText(content['fallbackText'])),
+    20 => formatCallSummary(
+      content,
+      fallbackName: firstNonEmpty([
+        message['senderDisplayName'],
+        message['senderName'],
+        asMap(asMap(message['senderSessionUnit'])['owner'])['name'],
+      ]),
+    ),
     null => stripMessageTags(messagePreview(message['content'])),
     _ => '',
   };
+}
+
+String formatCallSummary(
+  Map<String, dynamic> content, {
+  String? fallbackName,
+  bool isMine = false,
+}) {
+  final type = asInt(content['mediaType'] ?? content['MediaType']);
+  final mode = asInt(content['callMode'] ?? content['CallMode']);
+  final seconds =
+      asInt(content['durationSeconds'] ?? content['DurationSeconds']) ?? 0;
+  final reason = (content['endReason'] ?? content['EndReason'])?.toString();
+  final connectedAt = content['connectedAt'] ?? content['ConnectedAt'];
+  final caller = isMine
+      ? '我'
+      : firstNonEmpty([
+          content['initiatorName'],
+          content['InitiatorName'],
+          fallbackName,
+          '联系人',
+        ]);
+  final label = '${mode == 2 ? '群组' : ''}${type == 2 ? '视频通话' : '语音通话'}';
+  final outcome = switch (reason) {
+    '1' => '已挂断',
+    '2' => '呼叫已取消',
+    '3' => '已拒接',
+    '4' => '忙线',
+    '5' => '无人接听',
+    '6' => '网络异常',
+    '7' => '通话权限已撤销',
+    _ => '',
+  };
+  return [
+    '$caller 发起$label',
+    if (outcome.isNotEmpty) outcome,
+    if (seconds > 0 || connectedAt != null)
+      '通话时长 ${seconds ~/ 60} 分 ${seconds % 60} 秒',
+  ].join(' · ');
 }
 
 Map<String, dynamic> decodeJsonObject(String raw) {

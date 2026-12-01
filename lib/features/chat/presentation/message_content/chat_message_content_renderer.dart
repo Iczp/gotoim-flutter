@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import '../../../../core/media/media_preview.dart';
 import '../../../../core/services/file/attachment_transfer_service.dart';
 import '../../data/models/chat_message.dart';
+import '../../../session/data/models/session_summary_helpers.dart';
 import 'chat_message_presentation.dart';
 import 'contact_card_message_content.dart';
 import 'file_message_content.dart';
@@ -62,13 +63,11 @@ class ChatMessageContentRenderer extends StatelessWidget {
   final int? rootMessageId;
   final ChatMessagePresentation presentation;
 
-  String get _callSummary {
-    final content = message.content;
-    final type = content['mediaType'] ?? content['MediaType'];
-    final seconds = content['durationSeconds'] ?? content['DurationSeconds'];
-    final label = type == 2 ? '视频通话' : '语音通话';
-    return seconds is num && seconds > 0 ? '$label · $seconds 秒' : label;
-  }
+  String get _callSummary => formatCallSummary(
+    message.content,
+    fallbackName: message.senderName,
+    isMine: message.isMine,
+  );
 
   @override
   Widget build(BuildContext context) => switch (message.messageType) {
