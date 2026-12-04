@@ -20,7 +20,63 @@ class _FakeFriendPresenceStore extends ChangeNotifier
 void main() {
   setUpAll(() => dotenv.loadFromString(envString: 'APP_NAME=Test'));
 
-  testWidgets('CurrentOwnerHeader renders owner info and action buttons', (tester) async {
+  testWidgets(
+    'narrow header scrolls without overflow and keeps actions usable',
+    (tester) async {
+      const owner = ChatOwner(
+        id: 1,
+        name: '这是一个很长的身份名称用于窄屏测试',
+        imageUrl: null,
+        typeDescription: '个人',
+        objectType: 7,
+      );
+      var switched = false;
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            appEnvironmentProvider.overrideWithValue(
+              AppEnvironment.fromDotEnv(AppFlavor.development),
+            ),
+            friendPresenceStoreProvider.overrideWith(
+              (ref) => _FakeFriendPresenceStore(),
+            ),
+          ],
+          child: MaterialApp(
+            home: Scaffold(
+              body: Align(
+                alignment: Alignment.topLeft,
+                child: SizedBox(
+                  width: 192,
+                  child: CurrentOwnerHeader(
+                    owner: owner,
+                    hasMultiple: true,
+                    isConnecting: false,
+                    onPressed: () => switched = true,
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      expect(tester.takeException(), isNull);
+      await tester.tap(find.byType(InkWell).first);
+      expect(switched, isTrue);
+      await tester.drag(
+        find.byType(SingleChildScrollView).first,
+        const Offset(-400, 0),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.byIcon(Icons.add_circle_outline_rounded));
+      await tester.pumpAndSettle();
+      expect(find.text('创建群聊'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets('CurrentOwnerHeader renders owner info and action buttons', (
+    tester,
+  ) async {
     const owner = ChatOwner(
       id: 1,
       name: '管理员身份',
@@ -94,61 +150,64 @@ void main() {
     expect(find.text('创建群聊'), findsOneWidget);
   });
 
-  testWidgets('CurrentOwnerHeader displays otherUnreadCount on dropdown arrow and not on avatar', (tester) async {
-    const owner = ChatOwner(
-      id: 1,
-      name: '管理员身份',
-      imageUrl: null,
-      typeDescription: '个人',
-    );
-    const fakeDevice = ClientDeviceContext(
-      appId: 'test-app',
-      appName: 'GotoIM',
-      appVersion: '1.0.0',
-      deviceId: 'device-test-1',
-      deviceType: '1',
-      platform: 'Android',
-      brand: 'Google',
-      model: 'Test Pixel',
-      browser: '',
-      pushClientId: '',
-    );
+  testWidgets(
+    'CurrentOwnerHeader displays otherUnreadCount on dropdown arrow and not on avatar',
+    (tester) async {
+      const owner = ChatOwner(
+        id: 1,
+        name: '管理员身份',
+        imageUrl: null,
+        typeDescription: '个人',
+      );
+      const fakeDevice = ClientDeviceContext(
+        appId: 'test-app',
+        appName: 'GotoIM',
+        appVersion: '1.0.0',
+        deviceId: 'device-test-1',
+        deviceType: '1',
+        platform: 'Android',
+        brand: 'Google',
+        model: 'Test Pixel',
+        browser: '',
+        pushClientId: '',
+      );
 
-    await tester.pumpWidget(
-      ProviderScope(
-        overrides: [
-          appEnvironmentProvider.overrideWithValue(
-            AppEnvironment.fromDotEnv(AppFlavor.development),
-          ),
-          clientDeviceContextProvider.overrideWithValue(fakeDevice),
-          friendPresenceStoreProvider.overrideWith(
-            (ref) => _FakeFriendPresenceStore(),
-          ),
-        ],
-        child: MaterialApp(
-          home: Scaffold(
-            body: SafeArea(
-              child: Column(
-                children: [
-                  CurrentOwnerHeader(
-                    owner: owner,
-                    hasMultiple: true,
-                    isConnecting: false,
-                    otherUnreadCount: 5,
-                    otherImmersedCount: 0,
-                    onPressed: () {},
-                  ),
-                ],
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            appEnvironmentProvider.overrideWithValue(
+              AppEnvironment.fromDotEnv(AppFlavor.development),
+            ),
+            clientDeviceContextProvider.overrideWithValue(fakeDevice),
+            friendPresenceStoreProvider.overrideWith(
+              (ref) => _FakeFriendPresenceStore(),
+            ),
+          ],
+          child: MaterialApp(
+            home: Scaffold(
+              body: SafeArea(
+                child: Column(
+                  children: [
+                    CurrentOwnerHeader(
+                      owner: owner,
+                      hasMultiple: true,
+                      isConnecting: false,
+                      otherUnreadCount: 5,
+                      otherImmersedCount: 0,
+                      onPressed: () {},
+                    ),
+                  ],
+                ),
               ),
             ),
           ),
         ),
-      ),
-    );
+      );
 
-    // 验证数字角标 5 显示在界面上（下拉箭头角标）
-    expect(find.text('5'), findsOneWidget);
-    // 验证下拉图标存在
-    expect(find.byIcon(Icons.keyboard_arrow_down_rounded), findsOneWidget);
-  });
+      // 验证数字角标 5 显示在界面上（下拉箭头角标）
+      expect(find.text('5'), findsOneWidget);
+      // 验证下拉图标存在
+      expect(find.byIcon(Icons.keyboard_arrow_down_rounded), findsOneWidget);
+    },
+  );
 }

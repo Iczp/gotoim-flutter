@@ -71,110 +71,126 @@ class CurrentOwnerHeader extends ConsumerWidget {
                 padding: EdgeInsets.symmetric(
                   horizontal: tokens.pagePaddingHorizontal,
                 ),
-                child: Row(
-                  // 使用 spaceBetween 将左侧身份区域与右侧操作按钮分散在左右两端
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                  children: [
-                    // 左侧身份切换区域（包裹内容，精准点击）
-                    InkWell(
-                      onTap: onPressed,
-                      borderRadius: BorderRadius.circular(24),
-                      child: Padding(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 8,
-                          vertical: 4,
-                        ),
-                        child: Row(
-                          mainAxisSize: MainAxisSize.min, // 紧凑包裹，只占用子项所需宽度
-                          children: [
-                            // 当前身份头像
-                            ChatObjectAvatar(
-                              name: owner?.name ?? '-',
-                              imageUrl: owner?.imageUrl,
-                              radius: 18,
-                              chatObjectId: owner?.id,
-                            ),
-                            const SizedBox(width: 10),
+                child: LayoutBuilder(
+                  builder: (context, constraints) => SingleChildScrollView(
+                    scrollDirection: Axis.horizontal,
+                    child: ConstrainedBox(
+                      constraints: BoxConstraints(
+                        minWidth: constraints.hasBoundedWidth
+                            ? constraints.maxWidth
+                            : 0,
+                      ),
+                      child: Row(
+                        // 使用 spaceBetween 将左侧身份区域与右侧操作按钮分散在左右两端
+                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                        children: [
+                          // 左侧身份切换区域（包裹内容，精准点击）
+                          InkWell(
+                            onTap: onPressed,
+                            borderRadius: BorderRadius.circular(24),
+                            child: Padding(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 8,
+                                vertical: 4,
+                              ),
+                              child: Row(
+                                mainAxisSize:
+                                    MainAxisSize.min, // 紧凑包裹，只占用子项所需宽度
+                                children: [
+                                  // 当前身份头像
+                                  ChatObjectAvatar(
+                                    name: owner?.name ?? '-',
+                                    imageUrl: owner?.imageUrl,
+                                    radius: 18,
+                                    chatObjectId: owner?.id,
+                                  ),
+                                  const SizedBox(width: 10),
 
-                            // 限制文本最大宽度，超过自动省略，且不强制撑开宽度
-                            ConstrainedBox(
-                              constraints: const BoxConstraints(
-                                maxWidth: 160,
-                              ), // 根据设计预留最大宽度
-                              child: Text(
-                                owner?.name ?? 'Goto IM',
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: theme.textTheme.titleMedium?.copyWith(
-                                  fontWeight: FontWeight.w600,
-                                ),
+                                  // 限制文本最大宽度，超过自动省略，且不强制撑开宽度
+                                  ConstrainedBox(
+                                    constraints: const BoxConstraints(
+                                      maxWidth: 160,
+                                    ), // 根据设计预留最大宽度
+                                    child: Text(
+                                      owner?.name ?? 'Goto IM',
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: theme.textTheme.titleMedium
+                                          ?.copyWith(
+                                            fontWeight: FontWeight.w600,
+                                          ),
+                                    ),
+                                  ),
+
+                                  if (hasMultiple)
+                                    Padding(
+                                      padding: const EdgeInsets.only(left: 4),
+                                      child: _DropdownWithBadge(
+                                        otherUnreadCount: otherUnreadCount,
+                                        otherImmersedCount: otherImmersedCount,
+                                        color: colorScheme.onSurfaceVariant,
+                                      ),
+                                    ),
+                                ],
                               ),
                             ),
+                          ),
 
-                            if (hasMultiple)
-                              Padding(
-                                padding: const EdgeInsets.only(left: 4),
-                                child: _DropdownWithBadge(
-                                  otherUnreadCount: otherUnreadCount,
-                                  otherImmersedCount: otherImmersedCount,
-                                  color: colorScheme.onSurfaceVariant,
+                          // 右侧操作按钮：搜索与 + 号菜单
+                          Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              if (owner?.objectType == 7)
+                                IconButton(
+                                  icon: const Icon(Icons.support_agent_rounded),
+                                  tooltip: '客服管理',
+                                  onPressed: () =>
+                                      context.push('/call-center/${owner!.id}'),
                                 ),
+                              IconButton(
+                                icon: const Icon(Icons.search_rounded),
+                                tooltip: '搜索',
+                                onPressed: () {
+                                  final isDesktop =
+                                      (!kIsWeb &&
+                                          (Platform.isWindows ||
+                                              Platform.isMacOS ||
+                                              Platform.isLinux)) ||
+                                      MediaQuery.sizeOf(context).width >= 720;
+                                  if (isDesktop) {
+                                    showDesktopModalDialog<void>(
+                                      context: context,
+                                      title: '搜索',
+                                      width: 580,
+                                      height: 600,
+                                      child: const SearchPage(isDialog: true),
+                                    );
+                                  } else {
+                                    context.push('/search');
+                                  }
+                                },
                               ),
-                          ],
-                        ),
+                              Builder(
+                                builder: (buttonContext) {
+                                  return IconButton(
+                                    icon: const Icon(
+                                      Icons.add_circle_outline_rounded,
+                                    ),
+                                    tooltip: '更多功能',
+                                    onPressed: () => _showAddMenu(
+                                      buttonContext,
+                                      context,
+                                      ref,
+                                    ),
+                                  );
+                                },
+                              ),
+                            ],
+                          ),
+                        ],
                       ),
                     ),
-
-                    // 右侧操作按钮：搜索与 + 号菜单
-                    Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        if (owner?.objectType == 7)
-                          IconButton(
-                            icon: const Icon(Icons.support_agent_rounded),
-                            tooltip: '客服管理',
-                            onPressed:
-                                () => context.push('/call-center/${owner!.id}'),
-                          ),
-                        IconButton(
-                          icon: const Icon(Icons.search_rounded),
-                          tooltip: '搜索',
-                          onPressed: () {
-                            final isDesktop =
-                                (!kIsWeb &&
-                                    (Platform.isWindows ||
-                                        Platform.isMacOS ||
-                                        Platform.isLinux)) ||
-                                MediaQuery.sizeOf(context).width >= 720;
-                            if (isDesktop) {
-                              showDesktopModalDialog<void>(
-                                context: context,
-                                title: '搜索',
-                                width: 580,
-                                height: 600,
-                                child: const SearchPage(isDialog: true),
-                              );
-                            } else {
-                              context.push('/search');
-                            }
-                          },
-                        ),
-                        Builder(
-                          builder: (buttonContext) {
-                            return IconButton(
-                              icon: const Icon(
-                                Icons.add_circle_outline_rounded,
-                              ),
-                              tooltip: '更多功能',
-                              onPressed:
-                                  () =>
-                                      _showAddMenu(buttonContext, context, ref),
-                            );
-                          },
-                        ),
-                      ],
-                    ),
-                  ],
+                  ),
                 ),
               ),
             ),
