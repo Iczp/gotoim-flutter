@@ -37,7 +37,9 @@ class CallRecordingHistoryButton extends ConsumerWidget {
                   if (snapshot.hasError) return const Text('无法读取录制状态');
                   if (!snapshot.hasData) return const LinearProgressIndicator();
                   final items = snapshot.data!;
-                  if (items.isEmpty) return const Text('这次通话没有录制');
+                  if (items.isEmpty) {
+                    return const Text('暂无可供你查看的录制。自动录制由管理员管理，授权后可通过分享消息查看。');
+                  }
                   return ListView(
                     shrinkWrap: true,
                     children: [

@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -7,6 +8,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../../app/app_navigation.dart';
 import '../../../app/application_providers.dart';
 import '../../../core/realtime/signalr_gateway.dart';
+import '../../../core/notifications/local_notification_contract.dart';
 import '../../auth/application/auth_controller.dart';
 import '../../chat_settings/data/datasources/chat_member_api.dart';
 import '../../session/application/session_list_controller.dart';
@@ -36,6 +38,8 @@ typedef _Invitation = ({
 });
 
 class CallHostState extends ConsumerState<CallHost> {
+  static const _incomingNotificationId = 5311;
+  static const _callAlertChannel = MethodChannel('com.gotoim.call_pip');
   StreamSubscription<SignalRAppEvent>? _events;
   _Invitation? _invite;
   Timer? _expiry;
@@ -119,20 +123,41 @@ class CallHostState extends ConsumerState<CallHost> {
     if (invite == null) return;
     _remember('${invite.id}:${invite.round}');
     _expiry?.cancel();
+    unawaited(_stopIncomingAlert());
+    unawaited(_cancelIncomingNotification());
     setState(() => _invite = null);
+  }
+
+  Future<void> _cancelIncomingNotification() async {
+    try {
+      await ref
+          .read(localNotificationServiceProvider)
+          .cancel(_incomingNotificationId);
+    } catch (_) {
+      // Notification failures must not block call state changes.
+    }
   }
 
   void _show(Map payload, String unit) {
     final id = payload['callId']?.toString().toLowerCase();
     final round = payload['inviteRound'];
     final expires = (payload['expireAt'] as num?)?.toInt();
+    final previous = _invite;
+    if (previous?.expires != null &&
+        previous!.expires! <= DateTime.now().millisecondsSinceEpoch) {
+      _clear();
+    }
     if (busy ||
         id == null ||
         round is! int ||
         _dismissed.contains(id) ||
         _dismissed.contains('$id:$round') ||
-        (expires != null && expires <= DateTime.now().millisecondsSinceEpoch))
+        (expires != null && expires <= DateTime.now().millisecondsSinceEpoch)) {
+      debugPrint(
+        '[RTC] incoming invitation ignored: busy=$busy expired=${expires != null && expires <= DateTime.now().millisecondsSinceEpoch}',
+      );
       return;
+    }
     final callerName = payload['initiatorName']?.toString().trim() ?? '';
     var callerAvatar =
         (payload['initiatorAvatar'] ??
@@ -165,7 +190,10 @@ class CallHostState extends ConsumerState<CallHost> {
     );
     _revision++;
     setState(() => _invite = invite);
-    unawaited(SystemSound.play(SystemSoundType.alert));
+    if (WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed) {
+      unawaited(_showIncomingNotification(invite));
+    }
+    unawaited(_startIncomingAlert());
     if (expires != null) {
       _expiry = Timer(
         Duration(milliseconds: expires - DateTime.now().millisecondsSinceEpoch),
@@ -173,6 +201,57 @@ class CallHostState extends ConsumerState<CallHost> {
           if (mounted && _invite == invite) _clear();
         },
       );
+    }
+  }
+
+  Future<void> _startIncomingAlert() async {
+    try {
+      if (!kIsWeb && defaultTargetPlatform == TargetPlatform.android) {
+        await _callAlertChannel.invokeMethod<void>('startIncomingAlert');
+      } else {
+        await SystemSound.play(SystemSoundType.alert);
+        await HapticFeedback.vibrate();
+      }
+    } on PlatformException catch (error) {
+      debugPrint('[RTC] incoming alert failed: ${error.code}');
+    } on MissingPluginException {
+      await SystemSound.play(SystemSoundType.alert);
+    }
+  }
+
+  Future<void> _stopIncomingAlert() async {
+    if (kIsWeb || defaultTargetPlatform != TargetPlatform.android) return;
+    try {
+      await _callAlertChannel.invokeMethod<void>('stopIncomingAlert');
+    } on PlatformException catch (error) {
+      debugPrint('[RTC] stop incoming alert failed: ${error.code}');
+    } on MissingPluginException {
+      // Older native builds do not have the alert channel yet.
+    }
+  }
+
+  Future<void> _showIncomingNotification(_Invitation invite) async {
+    final notifications = ref.read(localNotificationServiceProvider);
+    try {
+      final result = await notifications.show(
+        LocalNotificationRequest(
+          id: _incomingNotificationId,
+          channelId: 'incoming_calls',
+          channelName: '音视频来电',
+          title: '音视频来电',
+          body: '${invite.name} 邀请你通话',
+        ),
+      );
+      if (result.status != LocalNotificationDispatchStatus.shown) {
+        debugPrint(
+          '[RTC] incoming notification unavailable: ${result.status.name}',
+        );
+      }
+      if (!mounted || _invite != invite)
+        await notifications.cancel(_incomingNotificationId);
+    } catch (error) {
+      debugPrint('[RTC] incoming notification failed: ${error.runtimeType}');
+      // The in-app invitation remains available if notifications are disabled.
     }
   }
 
@@ -274,14 +353,16 @@ class CallHostState extends ConsumerState<CallHost> {
     if (!mounted || busy || sessionUnitId.isEmpty) return;
     setState(() => _answering = true);
     try {
-      final result = await ref.read(callApiProvider).invite(
-        requestId: DateTime.now().microsecondsSinceEpoch.toString(),
-        sessionId: sessionUnitId,
-        senderSessionUnitId: sessionUnitId,
-        mediaType: video ? 2 : 1,
-        callMode: 1,
-        targetSessionUnitIds: const <String>[],
-      );
+      final result = await ref
+          .read(callApiProvider)
+          .invite(
+            requestId: DateTime.now().microsecondsSinceEpoch.toString(),
+            sessionId: sessionUnitId,
+            senderSessionUnitId: sessionUnitId,
+            mediaType: video ? 2 : 1,
+            callMode: 1,
+            targetSessionUnitIds: const <String>[],
+          );
       if (!mounted) return;
       unawaited(
         openRoom(
@@ -414,6 +495,7 @@ class CallHostState extends ConsumerState<CallHost> {
   @override
   void dispose() {
     _expiry?.cancel();
+    unawaited(_stopIncomingAlert());
     unawaited(_events?.cancel());
     _dismissRoom?.call();
     super.dispose();

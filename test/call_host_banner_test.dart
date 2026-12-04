@@ -7,6 +7,13 @@ import 'package:gotoim_flutter/core/realtime/signalr_gateway.dart';
 import 'package:gotoim_flutter/features/auth/application/auth_controller.dart';
 import 'package:gotoim_flutter/features/call/data/call_api.dart';
 import 'package:gotoim_flutter/features/call/presentation/call_host.dart';
+import 'package:gotoim_flutter/app/application_providers.dart';
+import 'package:gotoim_flutter/core/notifications/local_notification_contract.dart';
+
+class _Notifications extends Fake implements LocalNotificationService {
+  @override
+  Future<void> cancel(int id) async {}
+}
 
 class _Auth extends ChangeNotifier implements AuthController {
   @override
@@ -56,6 +63,9 @@ void main() {
             authControllerProvider.overrideWith((ref) => _Auth()),
             signalRGatewayProvider.overrideWithValue(gateway),
             callApiProvider.overrideWithValue(api),
+            localNotificationServiceProvider.overrideWithValue(
+              _Notifications(),
+            ),
           ],
           child: MaterialApp(
             home: const Scaffold(body: Text('主界面')),
@@ -78,6 +88,7 @@ void main() {
               'targetUnitIds': ['receiver'],
               'inviteRound': 1,
               'initiatorName': '张三',
+              'initiatorAvatar': 'https://example.invalid/avatar.png',
               'callMode': 2,
               'mediaType': 2,
             },

@@ -10,6 +10,26 @@ import '../data/call_models.dart';
 
 import 'call_prototype_widgets.dart';
 
+class _RecordingIndicator extends StatelessWidget {
+  const _RecordingIndicator();
+
+  @override
+  Widget build(BuildContext context) => const DecoratedBox(
+    decoration: BoxDecoration(color: Colors.black87),
+    child: Padding(
+      padding: EdgeInsets.symmetric(horizontal: 4, vertical: 2),
+      child: Text(
+        '● 录制中',
+        style: TextStyle(
+          color: Colors.redAccent,
+          fontSize: 10,
+          decoration: TextDecoration.none,
+        ),
+      ),
+    ),
+  );
+}
+
 class CallRoomPage extends StatefulWidget {
   const CallRoomPage({
     super.key,
@@ -77,6 +97,8 @@ class _CallRoomPageState extends State<CallRoomPage> {
   String _stageChoice = 'auto';
   bool _connecting = false;
   bool _syncing = false;
+  int _heartbeatFailures = 0;
+  DateTime? _nextHeartbeatAt;
   late int _roomEpoch;
   Timer? _heartbeat;
   StreamSubscription<Object?>? _ended;
@@ -110,11 +132,23 @@ class _CallRoomPageState extends State<CallRoomPage> {
   }
 
   Future<void> _reconcile() async {
-    if (!mounted || _closed || _ending || _syncing || _connecting) return;
+    if (!mounted ||
+        _closed ||
+        _ending ||
+        _syncing ||
+        _connecting ||
+        (_nextHeartbeatAt != null &&
+            DateTime.now().isBefore(_nextHeartbeatAt!))) {
+      return;
+    }
     _syncing = true;
     try {
       final state = await widget.heartbeat();
       if (!mounted || _closed || _ending) return;
+      final recovered = _heartbeatFailures > 0;
+      _heartbeatFailures = 0;
+      _nextHeartbeatAt = null;
+      if (recovered && _room != null) _onRoomChanged();
       _applyRecordingState(state);
       if (state.state == 4) {
         _closeEnded();
@@ -127,7 +161,12 @@ class _CallRoomPageState extends State<CallRoomPage> {
         if (mounted && !_closed && !_endingLocally) await _connect(credentials);
       }
     } catch (_) {
-      // Transient network errors are retried on the next heartbeat.
+      _heartbeatFailures++;
+      final seconds = 4 * (1 << (_heartbeatFailures - 1).clamp(0, 3));
+      _nextHeartbeatAt = DateTime.now().add(Duration(seconds: seconds));
+      if (mounted && !_closed && !_endingLocally && _heartbeatFailures >= 2) {
+        setState(() => _status = '网络不稳定，正在重新连接…');
+      }
     } finally {
       _syncing = false;
     }
@@ -331,7 +370,10 @@ class _CallRoomPageState extends State<CallRoomPage> {
         _status = switch (_room!.connectionState) {
           ConnectionState.reconnecting => '正在重连',
           ConnectionState.disconnected => '媒体连接已断开',
-          _ => _room!.remoteParticipants.isEmpty ? '等待对方入房' : '通话中',
+          _ =>
+            _room!.remoteParticipants.isEmpty
+                ? (_connectedAt == null ? '正在等待对方连接…' : '对方连接中断，等待重新连接…')
+                : '通话中',
         };
       });
     }
@@ -761,19 +803,27 @@ class _CallRoomPageState extends State<CallRoomPage> {
       return Positioned.fill(
         child: ColoredBox(
           color: Colors.black,
-          child: mainVideo != null && !_closed
-              ? VideoTrackRenderer(mainVideo, key: ValueKey(mainVideo))
-              : Center(
-                  child: Text(
-                    '${widget.peerName} · $_status',
-                    textAlign: TextAlign.center,
-                    style: const TextStyle(
-                      color: Colors.white,
-                      fontSize: 13,
-                      decoration: TextDecoration.none,
-                    ),
-                  ),
-                ),
+          child: Stack(
+            children: [
+              Positioned.fill(
+                child: mainVideo != null && !_closed
+                    ? VideoTrackRenderer(mainVideo, key: ValueKey(mainVideo))
+                    : Center(
+                        child: Text(
+                          '${widget.peerName} · $_status',
+                          textAlign: TextAlign.center,
+                          style: const TextStyle(
+                            color: Colors.white,
+                            fontSize: 13,
+                            decoration: TextDecoration.none,
+                          ),
+                        ),
+                      ),
+              ),
+              if (_recordingStatus == 3)
+                const Positioned(top: 4, left: 4, child: _RecordingIndicator()),
+            ],
+          ),
         ),
       );
     }
@@ -837,6 +887,12 @@ class _CallRoomPageState extends State<CallRoomPage> {
                         url: widget.peerAvatarUrl,
                         size: 35,
                       ),
+                    ),
+                  if (_recordingStatus == 3)
+                    const Positioned(
+                      top: 6,
+                      right: 28,
+                      child: _RecordingIndicator(),
                     ),
                   Align(
                     alignment: Alignment.bottomCenter,
