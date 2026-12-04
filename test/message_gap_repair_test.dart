@@ -627,8 +627,11 @@ void main() {
       ownerId: 1, sessionUnitId: 'unit', initialTitle: 'cached');
     addTearDown(controller.dispose);
     await controller.loadLatest();
-    expect(client.cursors.first, 0);
-    expect(await dao.findByServerId(ownerId: 1, sessionUnitId: 'unit', serverId: 1), isNotNull);
+    expect(client.cursors.contains(500), isFalse);
+    expect(
+      await repo.resolveLatestMinMessageId(ownerId: 1, sessionUnitId: 'unit'),
+      200,
+    );
   });
 
   test(

@@ -908,64 +908,35 @@ class ChatController extends ChangeNotifier implements ChatComposerController {
           notifyListeners();
         }
       }
-      final minMessageId = await _repository.getLatestSyncCursor(
+      final syncRes = await _repository.syncLatestOnEnter(
         ownerId: effectiveOwnerId,
         sessionUnitId: sessionUnitId,
-      );
-      final maxLocalId = await _repository.maxLocalServerId(
-        ownerId: effectiveOwnerId,
-        sessionUnitId: sessionUnitId,
+        pageSize: pageSize,
       );
       if (_isDisposed) return;
-      if (minMessageId <= 0 && maxLocalId <= 0) {
-        if (refreshRecent) {
-          // F4: 空会话首次进入或断线重连恢复：通过 refreshRecent 拉取最近快照，建立首屏并校准初始基线
-          final recentMessages = await _repository.loadLatest(
-            ownerId: effectiveOwnerId,
-            sessionUnitId: sessionUnitId,
-            minMessageId: 0,
-            refreshRecent: true,
-          );
-          if (_isDisposed) return;
-          if (recentMessages.isNotEmpty) {
-            final byId = <String, ChatMessage>{
-              for (final item in _messages) item.localId: item,
-            };
-            for (final item in recentMessages) {
-              byId[item.localId] = item;
-            }
-            final merged = byId.values.toList(growable: false)
-              ..sort((a, b) => b.score.compareTo(a.score));
-            _messages
-              ..clear()
-              ..addAll(merged);
-            notifyListeners();
-          }
+      if (syncRes.mode == MessageLatestSyncMode.appended) {
+        final byId = <String, ChatMessage>{
+          for (final item in _messages) item.localId: item,
+        };
+        for (final item in syncRes.items) {
+          byId[item.localId] = _retainRollbackState(item, byId[item.localId]);
         }
-        return;
+        _messages
+          ..clear()
+          ..addAll(byId.values);
+        _deduplicateMessages();
+        _messages.sort((a, b) => b.score.compareTo(a.score));
+      } else if (syncRes.mode == MessageLatestSyncMode.replaced) {
+        final byId = <String, ChatMessage>{
+          for (final item in syncRes.items) item.localId: item,
+        };
+        _messages
+          ..clear()
+          ..addAll(byId.values);
+        _deduplicateMessages();
+        _messages.sort((a, b) => b.score.compareTo(a.score));
+        hasMore = syncRes.hasMoreOlder;
       }
-      final hasGap = minMessageId > 0 && maxLocalId > minMessageId;
-      final shouldRefreshRecent =
-          refreshRecent && (hasGap || !_repository.isChangeSyncAvailable);
-      final effectiveMinMessageId = minMessageId;
-      final latest = await _repository.loadLatest(
-        ownerId: effectiveOwnerId,
-        sessionUnitId: sessionUnitId,
-        minMessageId: effectiveMinMessageId,
-        refreshRecent: shouldRefreshRecent,
-      );
-      if (_isDisposed) return;
-      final byId = <String, ChatMessage>{
-        for (final item in _messages) item.localId: item,
-      };
-      for (final item in latest) {
-        byId[item.localId] = _retainRollbackState(item, byId[item.localId]);
-      }
-      _messages
-        ..clear()
-        ..addAll(byId.values);
-      _deduplicateMessages();
-      _messages.sort((a, b) => b.score.compareTo(a.score));
     } catch (exception) {
       if (_isDisposed) return;
       debugPrint(

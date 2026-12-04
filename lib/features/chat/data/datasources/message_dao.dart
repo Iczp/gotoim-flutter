@@ -2,6 +2,30 @@ import 'dart:convert';
 import '../../../../core/database/unified_database.dart';
 import '../models/chat_message.dart';
 
+class CoverageSegment {
+  const CoverageSegment({
+    required this.min,
+    required this.max,
+    this.earliest = false,
+  });
+
+  factory CoverageSegment.fromJson(Map<String, dynamic> json) => CoverageSegment(
+    min: (json['min'] as num?)?.toInt() ?? 0,
+    max: (json['max'] as num?)?.toInt() ?? 0,
+    earliest: json['earliest'] == true,
+  );
+
+  final int min;
+  final int max;
+  final bool earliest;
+
+  Map<String, dynamic> toJson() => {
+    'min': min,
+    'max': max,
+    'earliest': earliest,
+  };
+}
+
 class MessageDao {
   MessageDao(this._database, {this.syncNamespace = ''});
   final UnifiedDatabase _database;
@@ -188,4 +212,112 @@ class MessageDao {
 
   Future<void> markLoadedAll(String sessionUnitId, bool value) =>
       _database.writeFriendMessagesLoadedAll(sessionUnitId, value);
+
+  String _segmentsKey(int owner, String unit) =>
+      'coverage_segments:$syncNamespace:$owner:$unit';
+
+  Future<List<CoverageSegment>> readCoverageSegments(
+    int owner,
+    String unit,
+  ) async {
+    final raw = await _database.readSettingValue(_segmentsKey(owner, unit));
+    if (raw == null || raw.isEmpty) return const <CoverageSegment>[];
+    try {
+      final decoded = jsonDecode(raw);
+      if (decoded is! List) return const <CoverageSegment>[];
+      return decoded
+          .whereType<Map>()
+          .map((e) => CoverageSegment.fromJson(Map<String, dynamic>.from(e)))
+          .toList(growable: false);
+    } catch (_) {
+      return const <CoverageSegment>[];
+    }
+  }
+
+  Future<List<CoverageSegment>> recordCoverageSegment(
+    int owner,
+    String unit, {
+    required int min,
+    required int max,
+    bool earliest = false,
+  }) async {
+    final existing = await readCoverageSegments(owner, unit);
+    var mergedMin = earliest ? 0 : min;
+    var mergedMax = max;
+    var mergedEarliest = earliest;
+    final retained = <CoverageSegment>[];
+    for (final seg in existing) {
+      final overlapsOrTouches = seg.max >= mergedMin && seg.min <= mergedMax;
+      if (overlapsOrTouches) {
+        if (seg.min < mergedMin) mergedMin = seg.min;
+        if (seg.max > mergedMax) mergedMax = seg.max;
+        if (seg.earliest) mergedEarliest = true;
+      } else {
+        retained.add(seg);
+      }
+    }
+    if (mergedEarliest) mergedMin = 0;
+    retained.add(
+      CoverageSegment(
+        min: mergedMin,
+        max: mergedMax,
+        earliest: mergedEarliest,
+      ),
+    );
+    retained.sort((a, b) => a.max.compareTo(b.max));
+    await _database.writeSettingValue(
+      id: _segmentsKey(owner, unit),
+      group: 'message-coverage',
+      value: jsonEncode(retained.map((s) => s.toJson()).toList(growable: false)),
+    );
+    return retained;
+  }
+
+  Future<CoverageSegment?> getHeadCoverageSegment(
+    int owner,
+    String unit,
+  ) async {
+    final segments = await readCoverageSegments(owner, unit);
+    if (segments.isEmpty) return null;
+    var head = segments.first;
+    for (final seg in segments.skip(1)) {
+      if (seg.max > head.max) head = seg;
+    }
+    return head.max > 0 ? head : null;
+  }
+
+  Future<bool> hasCoverageRange(
+    int owner,
+    String unit, {
+    required int minId,
+    required int maxId,
+  }) async {
+    final segments = await readCoverageSegments(owner, unit);
+    for (final seg in segments) {
+      if (seg.max >= maxId && (seg.min <= minId || seg.earliest)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  Future<List<ChatMessage>> readUnsentMessages(
+    int ownerId,
+    String sessionUnitId,
+  ) async {
+    final recent = await readPage(
+      ownerId: ownerId,
+      sessionUnitId: sessionUnitId,
+      limit: 50,
+    );
+    return recent
+        .where(
+          (m) =>
+              m.serverId == null &&
+              (m.state == 'sending' ||
+                  m.state == 'failed' ||
+                  m.state == 'pending'),
+        )
+        .toList(growable: false);
+  }
 }

@@ -605,6 +605,31 @@ class MessageRepository {
       );
       return MessagePage(const <ChatMessage>[], true);
     }
+
+    // 首屏防断层：若已有连续覆盖段，扫描本地列表中的相邻服务端消息，遇空洞即截断
+    final segments = await _dao.readCoverageSegments(ownerId, sessionUnitId);
+    if (segments.isNotEmpty) {
+      var prevServerIdx = -1;
+      for (var i = 0; i < local.length; i++) {
+        final sid = local[i].serverId;
+        if (sid == null) continue;
+        if (prevServerIdx >= 0) {
+          final higherId = local[prevServerIdx].serverId!;
+          final lowerId = sid;
+          final covered = await _dao.hasCoverageRange(
+            ownerId,
+            sessionUnitId,
+            minId: lowerId,
+            maxId: higherId,
+          );
+          if (!covered) {
+            return MessagePage(local.sublist(0, i), true);
+          }
+        }
+        prevServerIdx = i;
+      }
+    }
+
     final loadedAll = await _dao.isLoadedAll(sessionUnitId);
     debugPrint(
       '[loadMessages][initial-local] session=$sessionUnitId '
@@ -630,32 +655,54 @@ class MessageRepository {
       'requested=$limit added=${local.length}',
     );
     _checkActive();
-    final covered = await _dao.readHistoryCoverage(
-      ownerId,
-      sessionUnitId,
-      beforeScore,
-    );
+
+    final serverItems = local.where((m) => m.serverId != null).toList(growable: false);
+    final lowest = serverItems.isEmpty ? 0 : serverItems.last.serverId!;
+    final highest =
+        beforeScore != null
+            ? beforeScore ~/ 1000000
+            : (serverItems.isEmpty ? 0 : serverItems.first.serverId!);
+
     var isLocalCovered = false;
-    if (covered != null &&
-        (beforeScore != null || local.isNotEmpty) &&
-        (local.length >= limit || covered['earliest'] == true)) {
-      final lowest = local.isEmpty ? 0 : local.last.serverId ?? 0;
-      final highest = local.where((m) => m.serverId != null)
-          .fold<int>(0, (max, m) => m.serverId! > max ? m.serverId! : max);
-      final coveredMax = covered['max'] as int? ?? 0;
-      final coveredMin = covered['min'] as int? ?? 0;
-      final withinUpper = coveredMax > 0
-          ? highest <= coveredMax
-          : (beforeScore != null || highest <= 0);
-      isLocalCovered =
-          withinUpper && (covered['earliest'] == true || lowest >= coveredMin);
-      if (isLocalCovered) {
-        return MessagePage(
-          local,
-          covered['earliest'] != true || local.length >= limit,
-        );
+    final segments = await _dao.readCoverageSegments(ownerId, sessionUnitId);
+    if (segments.isNotEmpty && highest > 0 && lowest > 0) {
+      final rangeCovered = await _dao.hasCoverageRange(
+        ownerId,
+        sessionUnitId,
+        minId: lowest,
+        maxId: highest,
+      );
+      final reachedEarliest = segments.any((s) => s.earliest && s.max >= highest);
+      if (rangeCovered && (local.length >= limit || reachedEarliest)) {
+        return MessagePage(local, !reachedEarliest || local.length >= limit);
+      }
+      isLocalCovered = rangeCovered;
+    } else {
+      final covered = await _dao.readHistoryCoverage(
+        ownerId,
+        sessionUnitId,
+        beforeScore,
+      );
+      if (covered != null &&
+          (beforeScore != null || local.isNotEmpty) &&
+          (local.length >= limit || covered['earliest'] == true)) {
+        final coveredMax = covered['max'] as int? ?? 0;
+        final coveredMin = covered['min'] as int? ?? 0;
+        final withinUpper =
+            coveredMax > 0
+                ? highest <= coveredMax
+                : (beforeScore != null || highest <= 0);
+        isLocalCovered =
+            withinUpper && (covered['earliest'] == true || lowest >= coveredMin);
+        if (isLocalCovered) {
+          return MessagePage(
+            local,
+            covered['earliest'] != true || local.length >= limit,
+          );
+        }
       }
     }
+
     // Query from the requested boundary, never from the oldest isolated cache row.
     final maxMessageId = beforeScore == null ? null : beforeScore ~/ 1000000;
     try {
@@ -666,17 +713,31 @@ class MessageRepository {
         maxMessageId: maxMessageId == 0 ? null : maxMessageId,
       );
       _checkActive();
-      _checkActive();
       await _dao.upsertAll(remote.items);
       await _piggybackSenders(ownerId, sessionUnitId, remote.items);
       final hasMore = remote.hasMore ?? remote.items.length >= limit;
       if (!hasMore) await _dao.markLoadedAll(sessionUnitId, true);
+      final minReturned = remote.items
+          .map((m) => m.serverId ?? 0)
+          .where((id) => id > 0)
+          .fold<int>(0, (a, b) => a == 0 || b < a ? b : a);
+      final maxReturned = remote.items.fold<int>(
+        0,
+        (max, m) => (m.serverId ?? 0) > max ? m.serverId! : max,
+      );
+      if (maxReturned > 0 || !hasMore) {
+        final segMax = maxMessageId != null && maxMessageId > 0 ? maxMessageId : maxReturned;
+        await _dao.recordCoverageSegment(
+          ownerId,
+          sessionUnitId,
+          min: hasMore ? minReturned : 0,
+          max: segMax,
+          earliest: !hasMore,
+        );
+      }
       await _dao.writeHistoryCoverage(ownerId, sessionUnitId, beforeScore, {
-        'min': remote.items
-            .map((m) => m.serverId ?? 0)
-            .fold<int>(0, (a, b) => a == 0 || b < a ? b : a),
-        'max': remote.items.fold<int>(0, (max, m) =>
-            (m.serverId ?? 0) > max ? m.serverId! : max),
+        'min': minReturned,
+        'max': maxReturned,
         'earliest': !hasMore,
       });
       debugPrint(
@@ -1684,8 +1745,226 @@ class MessageRepository {
     );
   }
 
+  /// 唯一合法计算 latest(minMessageId) 的方法：只取最高权威连续覆盖段 S_head 的右端点（兼容旧版已落库 watermark）。
+  Future<int?> resolveLatestMinMessageId({
+    required int ownerId,
+    required String sessionUnitId,
+  }) async {
+    final head = await _dao.getHeadCoverageSegment(ownerId, sessionUnitId);
+    if (head != null && head.max > 0) return head.max;
+    final legacyWatermark = await _dao.readMessageWatermark(ownerId, sessionUnitId);
+    if (legacyWatermark != null && legacyWatermark > 0) return legacyWatermark;
+    return null;
+  }
+
+  /// 一页分流：增量 <= 1 页直接拼接（appended）；> 1 页立即拉最新页替换（replaced），支持弱网降级。
+  Future<MessageLatestSyncResult> syncLatestOnEnter({
+    required int ownerId,
+    required String sessionUnitId,
+    int pageSize = 30,
+  }) async {
+    _checkActive();
+    final minId = await resolveLatestMinMessageId(
+      ownerId: ownerId,
+      sessionUnitId: sessionUnitId,
+    );
+
+    // 1. 冷会话：直接调 history(limit=pageSize) 建段
+    if (minId == null) {
+      try {
+        final history = await _api.history(
+          ownerId: ownerId,
+          sessionUnitId: sessionUnitId,
+          limit: pageSize,
+        );
+        _checkActive();
+        if (history.items.isEmpty) return const MessageLatestSyncResult.noop();
+        await _dao.upsertAll(history.items);
+        await _piggybackSenders(ownerId, sessionUnitId, history.items);
+        final hasMore = history.hasMore ?? history.items.length >= pageSize;
+        final minReturned = history.items
+            .map((m) => m.serverId ?? 0)
+            .where((id) => id > 0)
+            .fold<int>(0, (a, b) => a == 0 || b < a ? b : a);
+        final maxReturned = history.items.fold<int>(
+          0,
+          (max, m) => (m.serverId ?? 0) > max ? m.serverId! : max,
+        );
+        if (maxReturned > 0) {
+          await _dao.recordCoverageSegment(
+            ownerId,
+            sessionUnitId,
+            min: hasMore ? minReturned : 0,
+            max: maxReturned,
+            earliest: !hasMore,
+          );
+          await _dao.writeMessageWatermark(ownerId, sessionUnitId, maxReturned);
+        }
+        final unsent = await _dao.readUnsentMessages(ownerId, sessionUnitId);
+        return MessageLatestSyncResult(
+          mode: MessageLatestSyncMode.replaced,
+          items: <ChatMessage>[...history.items, ...unsent],
+          hasMoreOlder: hasMore,
+          headServerId: maxReturned > 0 ? maxReturned : null,
+        );
+      } catch (e) {
+        debugPrint('[syncLatestOnEnter][cold-error] $e');
+        return const MessageLatestSyncResult.noop();
+      }
+    }
+
+    // 2. 热会话：从 B_head 探测一页 latest(minMessageId=minId, limit=pageSize)
+    late final List<ChatMessage> probeItems;
+    late final bool probeHasMore;
+    try {
+      final probe = await _api.latest(
+        ownerId: ownerId,
+        sessionUnitId: sessionUnitId,
+        limit: pageSize,
+        minMessageId: minId,
+      );
+      _checkActive();
+      probeItems = probe.items;
+      probeHasMore = probe.hasMore ?? probe.items.length >= pageSize;
+    } catch (e) {
+      debugPrint('[syncLatestOnEnter][latest-error] minId=$minId error=$e');
+      return const MessageLatestSyncResult.noop();
+    }
+
+    final validProbe = probeItems
+        .where((m) => m.serverId != null && m.serverId! > minId)
+        .toList(growable: false);
+
+    // 分支 A：增量 <= 1 页 -> 单事务落库合并覆盖段并拼接
+    if (!probeHasMore) {
+      if (validProbe.isEmpty) return const MessageLatestSyncResult.noop();
+      await _dao.upsertAll(validProbe);
+      await _piggybackSenders(ownerId, sessionUnitId, validProbe);
+      final maxProbe = validProbe.fold<int>(
+        minId,
+        (max, m) => (m.serverId ?? 0) > max ? m.serverId! : max,
+      );
+      await _dao.recordCoverageSegment(
+        ownerId,
+        sessionUnitId,
+        min: minId,
+        max: maxProbe,
+      );
+      await _dao.writeMessageWatermark(ownerId, sessionUnitId, maxProbe);
+      return MessageLatestSyncResult(
+        mode: MessageLatestSyncMode.appended,
+        items: validProbe,
+        hasMoreOlder: true,
+        headServerId: maxProbe,
+      );
+    }
+
+    // 分支 B：增量 > 1 页 -> 拉取最新一页 history(pageSize) 替换；若 history 失败，降级提交 probeItems
+    Future<MessageLatestSyncResult> commitProbeFallback() async {
+      if (validProbe.isEmpty) return const MessageLatestSyncResult.noop();
+      await _dao.upsertAll(validProbe);
+      await _piggybackSenders(ownerId, sessionUnitId, validProbe);
+      final maxProbe = validProbe.fold<int>(
+        minId,
+        (max, m) => (m.serverId ?? 0) > max ? m.serverId! : max,
+      );
+      await _dao.recordCoverageSegment(
+        ownerId,
+        sessionUnitId,
+        min: minId,
+        max: maxProbe,
+      );
+      await _dao.writeMessageWatermark(ownerId, sessionUnitId, maxProbe);
+      return MessageLatestSyncResult(
+        mode: MessageLatestSyncMode.appended,
+        items: validProbe,
+        hasMoreOlder: true,
+        headServerId: maxProbe,
+      );
+    }
+
+    try {
+      final history = await _api.history(
+        ownerId: ownerId,
+        sessionUnitId: sessionUnitId,
+        limit: pageSize,
+      );
+      _checkActive();
+      if (history.items.isEmpty) return await commitProbeFallback();
+
+      if (validProbe.isNotEmpty) {
+        await _dao.upsertAll(validProbe);
+        await _piggybackSenders(ownerId, sessionUnitId, validProbe);
+        final maxProbe = validProbe.fold<int>(
+          minId,
+          (max, m) => (m.serverId ?? 0) > max ? m.serverId! : max,
+        );
+        await _dao.recordCoverageSegment(
+          ownerId,
+          sessionUnitId,
+          min: minId,
+          max: maxProbe,
+        );
+      }
+
+      await _dao.upsertAll(history.items);
+      await _piggybackSenders(ownerId, sessionUnitId, history.items);
+      final histHasMore = history.hasMore ?? history.items.length >= pageSize;
+      final minHist = history.items
+          .map((m) => m.serverId ?? 0)
+          .where((id) => id > 0)
+          .fold<int>(0, (a, b) => a == 0 || b < a ? b : a);
+      final maxHist = history.items.fold<int>(
+        0,
+        (max, m) => (m.serverId ?? 0) > max ? m.serverId! : max,
+      );
+      if (maxHist > 0) {
+        await _dao.recordCoverageSegment(
+          ownerId,
+          sessionUnitId,
+          min: histHasMore ? minHist : 0,
+          max: maxHist,
+          earliest: !histHasMore,
+        );
+        await _dao.writeMessageWatermark(ownerId, sessionUnitId, maxHist);
+      }
+      final unsent = await _dao.readUnsentMessages(ownerId, sessionUnitId);
+      return MessageLatestSyncResult(
+        mode: MessageLatestSyncMode.replaced,
+        items: <ChatMessage>[...history.items, ...unsent],
+        hasMoreOlder: histHasMore,
+        headServerId: maxHist > 0 ? maxHist : null,
+      );
+    } catch (e) {
+      debugPrint('[syncLatestOnEnter][history-fallback] $e');
+      return await commitProbeFallback();
+    }
+  }
+
   int? _asInt(Object? value) =>
       value is num ? value.toInt() : int.tryParse('$value');
+}
+
+enum MessageLatestSyncMode { noop, appended, replaced }
+
+class MessageLatestSyncResult {
+  const MessageLatestSyncResult({
+    required this.mode,
+    this.items = const <ChatMessage>[],
+    this.hasMoreOlder = true,
+    this.headServerId,
+  });
+
+  const MessageLatestSyncResult.noop()
+    : mode = MessageLatestSyncMode.noop,
+      items = const <ChatMessage>[],
+      hasMoreOlder = true,
+      headServerId = null;
+
+  final MessageLatestSyncMode mode;
+  final List<ChatMessage> items;
+  final bool hasMoreOlder;
+  final int? headServerId;
 }
 
 class MessagePage {

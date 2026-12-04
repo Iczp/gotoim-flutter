@@ -1,0 +1,353 @@
+import 'package:drift/drift.dart' show DatabaseConnection;
+import 'package:drift/native.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:gotoim_flutter/core/database/unified_database.dart';
+import 'package:gotoim_flutter/core/network/api_client.dart';
+import 'package:gotoim_flutter/features/chat/data/datasources/message_api.dart';
+import 'package:gotoim_flutter/features/chat/data/datasources/message_dao.dart';
+import 'package:gotoim_flutter/features/chat/data/models/chat_message.dart';
+import 'package:gotoim_flutter/features/chat/data/repositories/message_repository.dart';
+
+class _StubApiClient implements ApiClient {
+  _StubApiClient({required this.onGet});
+
+  final Future<dynamic> Function(String path, Map<String, Object?>? query) onGet;
+
+  @override
+  Future<T> get<T>(
+    String path, {
+    Map<String, Object?>? query,
+    bool retryOnUnauthorized = true,
+  }) async {
+    return (await onGet(path, query)) as T;
+  }
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+Map<String, dynamic> _rawMessage(int id) => {
+  'id': id,
+  'sessionUnitId': 'unit-1',
+  'senderSessionUnitId': 'peer-1',
+  'messageType': 0,
+  'content': {'text': 'Msg #$id'},
+  'creationTime': DateTime.utc(2026, 12, 5).add(Duration(seconds: id)).toIso8601String(),
+};
+
+ChatMessage _localMessage(int id, {String state = 'sent'}) => ChatMessage(
+  localId: 'scope:1:unit-1:$id',
+  serverId: id,
+  clientMessageId: 'srv_$id',
+  ownerId: 1,
+  sessionUnitId: 'unit-1',
+  senderSessionUnitId: 'peer-1',
+  messageType: 0,
+  state: state,
+  score: id * 1000000,
+  createdAt: DateTime.utc(2026, 12, 5).add(Duration(seconds: id)),
+  raw: _rawMessage(id),
+);
+
+void main() {
+  const ownerId = 1;
+  const unitId = 'unit-1';
+
+  late UnifiedDatabase db;
+  late MessageDao dao;
+
+  setUp(() {
+    db = UnifiedDatabase(DatabaseConnection(NativeDatabase.memory()));
+    dao = MessageDao(db);
+  });
+
+  tearDown(() async {
+    await db.close();
+  });
+
+  test('cold session: resolveLatestMinMessageId is null and uses history(30) instead of latest(0)', () async {
+    var latestCalls = 0;
+    var historyCalls = 0;
+    final repo = MessageRepository(
+      api: MessageApi(
+        _StubApiClient(
+          onGet: (path, query) async {
+            if (path.endsWith('/message/latest')) {
+              latestCalls++;
+              return {'items': <dynamic>[], 'extra': {'hasMore': false}};
+            }
+            if (path.endsWith('/message/history')) {
+              historyCalls++;
+              return {
+                'items': [for (var i = 100; i >= 71; i--) _rawMessage(i)],
+                'extra': {'hasMore': true},
+              };
+            }
+            return {};
+          },
+        ),
+      ),
+      dao: dao,
+    );
+
+    expect(
+      await repo.resolveLatestMinMessageId(ownerId: ownerId, sessionUnitId: unitId),
+      isNull,
+    );
+
+    final res = await repo.syncLatestOnEnter(ownerId: ownerId, sessionUnitId: unitId);
+    expect(latestCalls, 0);
+    expect(historyCalls, 1);
+    expect(res.mode, MessageLatestSyncMode.replaced);
+    expect(res.items.length, 30);
+    expect(res.headServerId, 100);
+    expect(res.hasMoreOlder, isTrue);
+    expect(
+      await repo.resolveLatestMinMessageId(ownerId: ownerId, sessionUnitId: unitId),
+      100,
+    );
+  });
+
+  test('stray realtime message above certified segment does NOT advance minMessageId', () async {
+    final latestMinIds = <int>[];
+    final repo = MessageRepository(
+      api: MessageApi(
+        _StubApiClient(
+          onGet: (path, query) async {
+            if (path.endsWith('/message/latest')) {
+              final minId = (query?['minMessageId'] as num?)?.toInt() ?? 0;
+              latestMinIds.add(minId);
+              return {
+                'items': [for (var i = 201; i <= 205; i++) _rawMessage(i)],
+                'extra': {'hasMore': false},
+              };
+            }
+            return {'items': <dynamic>[], 'extra': {'hasMore': false}};
+          },
+        ),
+      ),
+      dao: dao,
+    );
+
+    await dao.upsertAll([for (var i = 100; i <= 200; i++) _localMessage(i)]);
+    await dao.recordCoverageSegment(ownerId, unitId, min: 100, max: 200);
+    // Stray out-of-order push #505
+    await dao.upsertAll([_localMessage(505)]);
+
+    expect(
+      await repo.resolveLatestMinMessageId(ownerId: ownerId, sessionUnitId: unitId),
+      200,
+    );
+
+    final res = await repo.syncLatestOnEnter(ownerId: ownerId, sessionUnitId: unitId);
+    expect(latestMinIds, [200]);
+    expect(res.mode, MessageLatestSyncMode.appended);
+    expect(
+      await repo.resolveLatestMinMessageId(ownerId: ownerId, sessionUnitId: unitId),
+      205,
+    );
+  });
+
+  test('31..60 new messages: latest(30) + history(30) auto-fuses into single gap-free segment', () async {
+    var historyRound = 0;
+    final repo = MessageRepository(
+      api: MessageApi(
+        _StubApiClient(
+          onGet: (path, query) async {
+            if (path.endsWith('/message/latest')) {
+              return {
+                'items': [for (var i = 201; i <= 230; i++) _rawMessage(i)],
+                'extra': {'hasMore': true},
+              };
+            }
+            if (path.endsWith('/message/history')) {
+              historyRound++;
+              if (historyRound == 1) {
+                return {
+                  'items': [for (var i = 200; i >= 171; i--) _rawMessage(i)],
+                  'extra': {'hasMore': true},
+                };
+              }
+              return {
+                'items': [for (var i = 245; i >= 216; i--) _rawMessage(i)],
+                'extra': {'hasMore': true},
+              };
+            }
+            return {};
+          },
+        ),
+      ),
+      dao: dao,
+    );
+
+    await repo.syncLatestOnEnter(ownerId: ownerId, sessionUnitId: unitId); // [171..200]
+    final res = await repo.syncLatestOnEnter(ownerId: ownerId, sessionUnitId: unitId);
+    expect(res.mode, MessageLatestSyncMode.replaced);
+    expect(
+      await repo.resolveLatestMinMessageId(ownerId: ownerId, sessionUnitId: unitId),
+      245,
+    );
+    expect(
+      await dao.hasCoverageRange(ownerId, unitId, minId: 171, maxId: 245),
+      isTrue,
+    );
+  });
+
+  test('> 60 new messages: replaces with latest 30, preserves unsent, and stitches on upward loadHistory', () async {
+    var historyCalls = 0;
+    final repo = MessageRepository(
+      api: MessageApi(
+        _StubApiClient(
+          onGet: (path, query) async {
+            if (path.endsWith('/message/latest')) {
+              return {
+                'items': [for (var i = 201; i <= 230; i++) _rawMessage(i)],
+                'extra': {'hasMore': true},
+              };
+            }
+            if (path.endsWith('/message/history')) {
+              historyCalls++;
+              final maxId = (query?['maxMessageId'] as num?)?.toInt();
+              if (maxId == null) {
+                return {
+                  'items': [for (var i = 300; i >= 271; i--) _rawMessage(i)],
+                  'extra': {'hasMore': true},
+                };
+              }
+              final from = (maxId - 30).clamp(1, maxId);
+              return {
+                'items': [for (var i = maxId - 1; i >= from; i--) _rawMessage(i)],
+                'extra': {'hasMore': from > 1},
+              };
+            }
+            return {};
+          },
+        ),
+      ),
+      dao: dao,
+    );
+
+    await dao.upsertAll([
+      for (var i = 100; i <= 200; i++) _localMessage(i),
+      ChatMessage(
+        localId: 'scope:1:unit-1:cmsg_failed',
+        serverId: null,
+        clientMessageId: 'cmsg_failed',
+        ownerId: ownerId,
+        sessionUnitId: unitId,
+        senderSessionUnitId: unitId,
+        messageType: 0,
+        state: 'failed',
+        score: 500 * 1000000,
+        createdAt: DateTime.utc(2026, 12, 5, 1),
+        raw: const {'content': {'text': 'unsent'}},
+      ),
+    ]);
+    await dao.recordCoverageSegment(ownerId, unitId, min: 100, max: 200);
+
+    final res = await repo.syncLatestOnEnter(ownerId: ownerId, sessionUnitId: unitId);
+    expect(res.mode, MessageLatestSyncMode.replaced);
+    expect(res.items.any((m) => m.localId == 'scope:1:unit-1:cmsg_failed'), isTrue);
+
+    // First-paint loadInitialLocal must truncate before the gap (230, 271)
+    final initial = await repo.loadInitialLocal(
+      ownerId: ownerId,
+      sessionUnitId: unitId,
+      limit: 50,
+    );
+    expect(initial.hasMore, isTrue);
+    expect(initial.items.where((m) => m.serverId != null).last.serverId, 271);
+
+    // Scroll up: 271 -> fetches 241..270
+    final p1 = await repo.loadHistory(
+      ownerId: ownerId,
+      sessionUnitId: unitId,
+      beforeScore: 271 * 1000000,
+      limit: 30,
+    );
+    expect(p1.items.first.serverId, 270);
+    expect(p1.items.last.serverId, 241);
+
+    // Scroll up: 241 -> fetches 211..240, touching [100..230] and fusing [100..300]!
+    final p2 = await repo.loadHistory(
+      ownerId: ownerId,
+      sessionUnitId: unitId,
+      beforeScore: 241 * 1000000,
+      limit: 30,
+    );
+    expect(p2.items.last.serverId, 211);
+    expect(
+      await dao.hasCoverageRange(ownerId, unitId, minId: 100, maxId: 300),
+      isTrue,
+    );
+
+    // Next scroll up (211 -> 181..210) MUST hit pure local SQLite with 0 remote calls
+    final callsBeforeLocal = historyCalls;
+    final p3 = await repo.loadHistory(
+      ownerId: ownerId,
+      sessionUnitId: unitId,
+      beforeScore: 211 * 1000000,
+      limit: 30,
+    );
+    expect(historyCalls, callsBeforeLocal);
+    expect(p3.items.first.serverId, 210);
+    expect(p3.items.last.serverId, 181);
+  });
+
+  test('weak network: latest timeout keeps cursor; history failure commits probeItems safely and resumes', () async {
+    var failLatest = true;
+    var failHistory = true;
+    final repo = MessageRepository(
+      api: MessageApi(
+        _StubApiClient(
+          onGet: (path, query) async {
+            if (path.endsWith('/message/latest')) {
+              if (failLatest) throw Exception('ETIMEDOUT');
+              final minId = (query?['minMessageId'] as num?)?.toInt() ?? 0;
+              if (minId == 200) {
+                return {
+                  'items': [for (var i = 201; i <= 230; i++) _rawMessage(i)],
+                  'extra': {'hasMore': true},
+                };
+              }
+              return {
+                'items': [for (var i = 231; i <= 240; i++) _rawMessage(i)],
+                'extra': {'hasMore': false},
+              };
+            }
+            if (path.endsWith('/message/history')) {
+              if (failHistory) throw Exception('ECONNRESET');
+              return {
+                'items': [for (var i = 240; i >= 211; i--) _rawMessage(i)],
+                'extra': {'hasMore': true},
+              };
+            }
+            return {};
+          },
+        ),
+      ),
+      dao: dao,
+    );
+
+    await dao.upsertAll([for (var i = 180; i <= 200; i++) _localMessage(i)]);
+    await dao.recordCoverageSegment(ownerId, unitId, min: 180, max: 200);
+
+    // 1. latest times out -> noop, cursor stays 200
+    final r1 = await repo.syncLatestOnEnter(ownerId: ownerId, sessionUnitId: unitId);
+    expect(r1.mode, MessageLatestSyncMode.noop);
+    expect(await repo.resolveLatestMinMessageId(ownerId: ownerId, sessionUnitId: unitId), 200);
+
+    // 2. latest succeeds (hasMore=true), history fails -> safely commits 201..230
+    failLatest = false;
+    final r2 = await repo.syncLatestOnEnter(ownerId: ownerId, sessionUnitId: unitId);
+    expect(r2.mode, MessageLatestSyncMode.appended);
+    expect(await repo.resolveLatestMinMessageId(ownerId: ownerId, sessionUnitId: unitId), 230);
+
+    // 3. Network recovers -> resumes from 230 and completes 231..240
+    failHistory = false;
+    final r3 = await repo.syncLatestOnEnter(ownerId: ownerId, sessionUnitId: unitId);
+    expect(r3.mode, MessageLatestSyncMode.appended);
+    expect(await repo.resolveLatestMinMessageId(ownerId: ownerId, sessionUnitId: unitId), 240);
+    expect(await dao.hasCoverageRange(ownerId, unitId, minId: 180, maxId: 240), isTrue);
+  });
+}
