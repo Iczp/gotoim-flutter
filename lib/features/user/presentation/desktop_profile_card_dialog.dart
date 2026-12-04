@@ -7,6 +7,8 @@ import '../../../core/widgets/app_toast.dart';
 import '../../home/presentation/home_sections.dart';
 import '../../session/presentation/chat_object_avatar.dart';
 import '../../session/presentation/desktop_session_split_view.dart';
+import '../../call/presentation/call_host.dart';
+import '../../contact/presentation/add_friend_page.dart';
 import '../data/models/profile_subject.dart';
 import 'widgets/profile_action_sheets.dart';
 import 'widgets/profile_gender_badge.dart';
@@ -341,35 +343,64 @@ class DesktopProfileCardDialog extends ConsumerWidget {
                     ),
                     child: Row(
                       children: [
-                        // 发消息按钮（主要操作）
+                        // 发消息 / 添加为好友按钮（主要操作）
                         Expanded(
-                          child: FilledButton.icon(
-                            onPressed:
-                                () => _handleSendMessage(context, ref, data),
-                            icon: const Icon(
-                              Icons.chat_bubble_outline_rounded,
-                              size: 17,
-                            ),
-                            label: const Text(
-                              '发消息',
-                              style: TextStyle(fontWeight: FontWeight.w600),
-                            ),
-                            style: FilledButton.styleFrom(
-                              padding: const EdgeInsets.symmetric(vertical: 11),
-                              shape: RoundedRectangleBorder(
-                                borderRadius: BorderRadius.circular(8),
-                              ),
-                            ),
-                          ),
+                          child: subject.raw['isFriendship'] == false
+                              ? FilledButton.icon(
+                                  onPressed: () {
+                                    Navigator.of(context).push(
+                                      MaterialPageRoute<void>(
+                                        builder: (_) => const AddFriendPage(),
+                                      ),
+                                    );
+                                  },
+                                  icon: const Icon(
+                                    Icons.person_add_alt_1_rounded,
+                                    size: 17,
+                                  ),
+                                  label: const Text(
+                                    '添加为好友',
+                                    style: TextStyle(fontWeight: FontWeight.w600),
+                                  ),
+                                  style: FilledButton.styleFrom(
+                                    padding: const EdgeInsets.symmetric(vertical: 11),
+                                    shape: RoundedRectangleBorder(
+                                      borderRadius: BorderRadius.circular(8),
+                                    ),
+                                  ),
+                                )
+                              : FilledButton.icon(
+                                  onPressed:
+                                      () => _handleSendMessage(context, ref, data),
+                                  icon: const Icon(
+                                    Icons.chat_bubble_outline_rounded,
+                                    size: 17,
+                                  ),
+                                  label: const Text(
+                                    '发消息',
+                                    style: TextStyle(fontWeight: FontWeight.w600),
+                                  ),
+                                  style: FilledButton.styleFrom(
+                                    padding: const EdgeInsets.symmetric(vertical: 11),
+                                    shape: RoundedRectangleBorder(
+                                      borderRadius: BorderRadius.circular(8),
+                                    ),
+                                  ),
+                                ),
                         ),
-                        const SizedBox(width: 12),
-                        // 音视频通话按钮
-                        OutlinedButton(
-                          onPressed:
-                              () => showMediaCallActionSheet(
-                                context,
-                                data.displayName,
-                              ),
+                        if (subject.raw['isFriendship'] != false) ...[
+                          const SizedBox(width: 12),
+                          // 音视频通话按钮
+                          OutlinedButton(
+                            onPressed: () {
+                              Navigator.of(context).pop();
+                              callHostKey.currentState?.startCall(
+                                sessionUnitId: subject.id,
+                                video: true,
+                                peerName: data.displayName,
+                                peerAvatarUrl: subject.avatarUrl,
+                              );
+                            },
                           style: OutlinedButton.styleFrom(
                             padding: const EdgeInsets.symmetric(
                               horizontal: 14,
@@ -386,6 +417,7 @@ class DesktopProfileCardDialog extends ConsumerWidget {
                           ),
                           child: const Icon(Icons.videocam_outlined, size: 19),
                         ),
+                        ],
                       ],
                     ),
                   ),

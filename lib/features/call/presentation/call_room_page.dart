@@ -20,6 +20,8 @@ class CallRoomPage extends StatefulWidget {
     required this.ended,
     required this.onClose,
     this.onInviteMore,
+    this.onRecordingConsent,
+    this.recordingUpdates,
     this.audioOnly = false,
     this.peerName = '对方',
     this.peerAvatarUrl,
@@ -30,9 +32,17 @@ class CallRoomPage extends StatefulWidget {
   final Future<CallHeartbeatResultDto> Function() heartbeat;
   final Future<CallJoinResultDto> Function() refreshCredentials;
   final Stream<Object?> ended;
+  final Stream<CallHeartbeatResultDto>? recordingUpdates;
   final VoidCallback onClose;
   final bool audioOnly;
   final Future<bool> Function(BuildContext)? onInviteMore;
+  final Future<int?> Function(
+    int epoch,
+    String notice,
+    String request,
+    int decision,
+  )?
+  onRecordingConsent;
   final String peerName;
   final String? peerAvatarUrl;
 
@@ -70,15 +80,28 @@ class _CallRoomPageState extends State<CallRoomPage> {
   late int _roomEpoch;
   Timer? _heartbeat;
   StreamSubscription<Object?>? _ended;
+  StreamSubscription<CallHeartbeatResultDto>? _recordingUpdates;
   String _status = '正在连接...';
+  String? _recordingNoticeVersion;
+  String? _recordingTrigger;
+  int? _recordingStatus;
+  String? _recordingStateVersion;
+  int? _recordingDecision;
+  ({int decision, String id})? _recordingRequest;
+  bool _recordingSending = false;
+  bool _recordingPublicationPaused = false;
+  String? _recordingFeedback;
 
   @override
   void initState() {
     super.initState();
     _roomEpoch = widget.joinResult.roomEpoch;
+    _recordingNoticeVersion = widget.joinResult.recordingNoticeVersion;
+    _recordingTrigger = widget.joinResult.recordingTrigger;
     _cameraOff = widget.audioOnly;
     if (_supportsSystemPip) _pipChannel.setMethodCallHandler(_onPipCall);
     _ended = widget.ended.listen((_) => _closeEnded());
+    _recordingUpdates = widget.recordingUpdates?.listen(_applyRecordingState);
     _heartbeat = Timer.periodic(
       const Duration(seconds: 4),
       (_) => unawaited(_reconcile()),
@@ -92,6 +115,7 @@ class _CallRoomPageState extends State<CallRoomPage> {
     try {
       final state = await widget.heartbeat();
       if (!mounted || _closed || _ending) return;
+      _applyRecordingState(state);
       if (state.state == 4) {
         _closeEnded();
       } else if (!_endingLocally &&
@@ -107,6 +131,24 @@ class _CallRoomPageState extends State<CallRoomPage> {
     } finally {
       _syncing = false;
     }
+  }
+
+  void _applyRecordingState(CallHeartbeatResultDto state) {
+    final version = state.recordingStateVersion;
+    if (!mounted ||
+        _closed ||
+        state.roomEpoch != _roomEpoch ||
+        version == null ||
+        version.compareTo(_recordingStateVersion ?? '') <= 0) {
+      return;
+    }
+    setState(() {
+      _recordingStatus = state.recordingStatus;
+      _recordingTrigger = state.recordingTrigger ?? _recordingTrigger;
+      _recordingStateVersion = version;
+      if (_recordingStatus != null) _recordingFeedback = null;
+      if ((_recordingStatus ?? 0) >= 5) _recordingPublicationPaused = false;
+    });
   }
 
   Future<void> _onPipCall(MethodCall call) async {
@@ -185,9 +227,17 @@ class _CallRoomPageState extends State<CallRoomPage> {
           ),
         ),
         fastConnectOptions: FastConnectOptions(
-          microphone: const TrackOption(enabled: true),
+          microphone: TrackOption(
+            enabled:
+                !_recordingPublicationPaused ||
+                credentials.roomEpoch != _roomEpoch,
+          ),
           camera: TrackOption(
-            enabled: credentials.mediaType == 2 && !widget.audioOnly,
+            enabled:
+                credentials.mediaType == 2 &&
+                !widget.audioOnly &&
+                (!_recordingPublicationPaused ||
+                    credentials.roomEpoch != _roomEpoch),
           ),
         ),
       );
@@ -198,7 +248,16 @@ class _CallRoomPageState extends State<CallRoomPage> {
       }
       setState(() {
         _room = room;
+        if (_roomEpoch != credentials.roomEpoch) {
+          _recordingDecision = null;
+          _recordingRequest = null;
+          _recordingStatus = null;
+          _recordingStateVersion = null;
+          _recordingPublicationPaused = false;
+        }
         _roomEpoch = credentials.roomEpoch;
+        _recordingNoticeVersion = credentials.recordingNoticeVersion;
+        _recordingTrigger = credentials.recordingTrigger;
       });
       _onRoomChanged();
       unawaited(_setSystemPipActive(true));
@@ -280,15 +339,69 @@ class _CallRoomPageState extends State<CallRoomPage> {
 
   Future<void> _toggleMute() async {
     final room = _room;
-    if (room == null) return;
+    if (room == null || _recordingPublicationPaused) return;
     _muted = !_muted;
     await room.localParticipant?.setMicrophoneEnabled(!_muted);
     setState(() {});
   }
 
+  Future<void> _setRecordingConsent(int decision) async {
+    final callback = widget.onRecordingConsent;
+    final notice = _recordingNoticeVersion;
+    final epoch = _roomEpoch;
+    if (_recordingSending || callback == null || notice == null) return;
+    final previous = _recordingRequest;
+    final request = previous?.decision == decision
+        ? previous!.id
+        : DateTime.now().microsecondsSinceEpoch.toString();
+    setState(() {
+      _recordingRequest = (decision: decision, id: request);
+      _recordingSending = true;
+      _recordingFeedback = null;
+      if (decision == 3) _recordingPublicationPaused = true;
+    });
+    try {
+      if (decision == 3) {
+        final local = _room?.localParticipant;
+        if (local != null) {
+          await local.setMicrophoneEnabled(false);
+          await local.setCameraEnabled(false);
+          if (local.isScreenShareEnabled()) {
+            await local.setScreenShareEnabled(false);
+          }
+          await _stopProjectionService();
+        }
+        if (!mounted || epoch != _roomEpoch) return;
+        setState(() {
+          _muted = true;
+          _cameraOff = true;
+          _screenSharing = false;
+        });
+      }
+      final status = await callback(epoch, notice, request, decision);
+      if (!mounted || epoch != _roomEpoch) return;
+      setState(() {
+        _recordingDecision = decision;
+        _recordingStatus = status ?? _recordingStatus;
+        _recordingFeedback = decision == 1 && status == null
+            ? '已同意，等待对方同意'
+            : null;
+        if (decision == 3 && (status == null || status >= 5)) {
+          _recordingPublicationPaused = false;
+        }
+      });
+    } catch (_) {
+      if (mounted && epoch == _roomEpoch) {
+        setState(() => _recordingFeedback = '录制选择未确认，请重试');
+      }
+    } finally {
+      if (mounted) setState(() => _recordingSending = false);
+    }
+  }
+
   Future<void> _toggleCamera() async {
     final room = _room;
-    if (room == null) return;
+    if (room == null || _recordingPublicationPaused) return;
     _cameraOff = !_cameraOff;
     await room.localParticipant?.setCameraEnabled(!_cameraOff);
     setState(() {});
@@ -297,7 +410,12 @@ class _CallRoomPageState extends State<CallRoomPage> {
   Future<void> _toggleScreenShare({bool changeSource = false}) async {
     final room = _room;
     final participant = room?.localParticipant;
-    if (participant == null || _screenSharePending || _endingLocally) return;
+    if (participant == null ||
+        _screenSharePending ||
+        _endingLocally ||
+        _recordingPublicationPaused) {
+      return;
+    }
 
     setState(() {
       _screenSharePending = true;
@@ -485,6 +603,11 @@ class _CallRoomPageState extends State<CallRoomPage> {
 
   Future<void> _hangup() async {
     if (_ending || _closed) return;
+    if (_endingLocally) {
+      unawaited(widget.onHangup().catchError((_) {}));
+      _closeEnded();
+      return;
+    }
     setState(() {
       _ending = true;
       _endingLocally = true;
@@ -551,6 +674,7 @@ class _CallRoomPageState extends State<CallRoomPage> {
     _heartbeat?.cancel();
     _elapsedTimer?.cancel();
     unawaited(_ended?.cancel());
+    unawaited(_recordingUpdates?.cancel());
     _room?.removeListener(_onRoomChanged);
     _room?.dispose();
     super.dispose();
@@ -803,6 +927,69 @@ class _CallRoomPageState extends State<CallRoomPage> {
                     _speakerView = true;
                   }),
                 ),
+                if (_recordingTrigger == 'Automatic' ||
+                    (_recordingNoticeVersion != null &&
+                        widget.onRecordingConsent != null))
+                  Positioned(
+                    top: 64,
+                    left: 12,
+                    right: 12,
+                    child: CallGlass(
+                      radius: 14,
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 12,
+                        vertical: 4,
+                      ),
+                      child: Wrap(
+                        crossAxisAlignment: WrapCrossAlignment.center,
+                        spacing: 8,
+                        children: [
+                          Text(
+                            _recordingStatus != null
+                                ? callRecordingStatusLabel(_recordingStatus)
+                                : _recordingFeedback ??
+                                      (_recordingTrigger == 'Automatic'
+                                          ? '本次通话接通后自动录制'
+                                          : '双方同意后可录制本次通话'),
+                            style: TextStyle(
+                              color: _recordingStatus == 3
+                                  ? Colors.redAccent
+                                  : Colors.white,
+                            ),
+                          ),
+                          if (_recordingFeedback != null &&
+                              _recordingStatus != null)
+                            Text(
+                              _recordingFeedback!,
+                              style: const TextStyle(color: Colors.white),
+                            ),
+                          if (_recordingTrigger != 'Automatic' &&
+                              _recordingDecision == null) ...[
+                            TextButton(
+                              onPressed: _recordingSending
+                                  ? null
+                                  : () => _setRecordingConsent(1),
+                              child: const Text('同意录制'),
+                            ),
+                            TextButton(
+                              onPressed: _recordingSending
+                                  ? null
+                                  : () => _setRecordingConsent(2),
+                              child: const Text('拒绝'),
+                            ),
+                          ] else if (_recordingTrigger != 'Automatic' &&
+                              _recordingDecision == 1 &&
+                              (_recordingStatus ?? 0) < 5)
+                            TextButton(
+                              onPressed: _recordingSending
+                                  ? null
+                                  : () => _setRecordingConsent(3),
+                              child: const Text('撤回同意'),
+                            ),
+                        ],
+                      ),
+                    ),
+                  ),
                 Positioned(
                   top: 8,
                   left: 11,

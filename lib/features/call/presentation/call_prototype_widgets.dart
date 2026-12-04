@@ -78,13 +78,15 @@ class CallAvatar extends StatelessWidget {
     ),
   );
 
-  Widget _initial() => Text(
-    name.characters.firstOrNull ?? '通',
-    style: TextStyle(
-      color: Colors.white,
-      fontSize: size * .36,
-      fontWeight: FontWeight.w700,
-      decoration: TextDecoration.none,
+  Widget _initial() => Center(
+    child: Text(
+      name.characters.firstOrNull ?? '通',
+      style: TextStyle(
+        color: Colors.white,
+        fontSize: size * .36,
+        fontWeight: FontWeight.w700,
+        decoration: TextDecoration.none,
+      ),
     ),
   );
 }

@@ -11,6 +11,7 @@ import '../../session/presentation/desktop_session_split_view.dart';
 import '../../user/data/models/profile_subject.dart';
 import '../../user/presentation/widgets/profile_action_sheets.dart';
 import '../../user/presentation/widgets/profile_gender_badge.dart';
+import '../../call/presentation/call_host.dart';
 import '../application/contacts_controller.dart';
 import '../data/models/contact_entry_item.dart';
 import '../data/models/contact_group.dart';
@@ -961,7 +962,11 @@ class _DesktopContactDetailViewState
                       const SizedBox(height: 12),
                       OutlinedButton.icon(
                         onPressed: () {
-                          showMediaCallActionSheet(context, data.displayName);
+                          callHostKey.currentState?.startCall(
+                            sessionUnitId: widget.contact.id,
+                            video: true,
+                            peerName: data.displayName,
+                          );
                         },
                         style: OutlinedButton.styleFrom(
                           padding: const EdgeInsets.symmetric(vertical: 14),

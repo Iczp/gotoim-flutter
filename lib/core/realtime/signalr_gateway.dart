@@ -120,6 +120,7 @@ enum SignalRCommand {
   sessionTyping('typing@session'),
   callInvited('call.invited@rtc'),
   callEnded('call.ended@rtc'),
+  callRecordingChanged('call.recording_changed@rtc'),
   callCanceled('call.canceled@rtc'),
   callHandled('call.handled@rtc');
 

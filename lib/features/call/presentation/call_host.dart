@@ -265,6 +265,45 @@ class CallHostState extends ConsumerState<CallHost> {
     }
   }
 
+  Future<void> startCall({
+    required String sessionUnitId,
+    required bool video,
+    String? peerName,
+    String? peerAvatarUrl,
+  }) async {
+    if (!mounted || busy || sessionUnitId.isEmpty) return;
+    setState(() => _answering = true);
+    try {
+      final result = await ref.read(callApiProvider).invite(
+        requestId: DateTime.now().microsecondsSinceEpoch.toString(),
+        sessionId: sessionUnitId,
+        senderSessionUnitId: sessionUnitId,
+        mediaType: video ? 2 : 1,
+        callMode: 1,
+        targetSessionUnitIds: const <String>[],
+      );
+      if (!mounted) return;
+      unawaited(
+        openRoom(
+          result,
+          sessionUnitId,
+          (peerName == null || peerName.isEmpty) ? '对方' : peerName,
+          peerAvatarUrl,
+          audioOnly: !video,
+        ),
+      );
+    } catch (error) {
+      debugPrint('[RTC] startCall failed type=${error.runtimeType}');
+      if (mounted) {
+        rootScaffoldMessengerKey.currentState?.showSnackBar(
+          const SnackBar(content: Text('发起通话失败，请稍后重试')),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _answering = false);
+    }
+  }
+
   Future<void> openRoom(
     CallJoinResultDto result,
     String unit,
@@ -287,6 +326,26 @@ class CallHostState extends ConsumerState<CallHost> {
               event is SignalRCommandEvent &&
               _endedId(event) == result.callId.toLowerCase(),
         );
+    final recordingUpdates = ref
+        .read(signalRGatewayProvider)
+        .events
+        .where((event) => event is SignalRCommandEvent)
+        .cast<SignalRCommandEvent>()
+        .where(
+          (event) =>
+              event.command == SignalRCommand.callRecordingChanged &&
+              event.payload is Map &&
+              (event.payload as Map)['callId']?.toString().toLowerCase() ==
+                  result.callId.toLowerCase() &&
+              event.scopes.whereType<Map>().any(
+                (scope) => scope['sessionUnitId']?.toString() == unit,
+              ),
+        )
+        .map(
+          (event) => CallHeartbeatResultDto.fromJson(
+            Map<String, dynamic>.from(event.payload as Map),
+          ),
+        );
     final closed = Completer<void>();
     late final OverlayEntry entry;
     void dismiss() {
@@ -305,6 +364,7 @@ class CallHostState extends ConsumerState<CallHost> {
         peerName: name,
         peerAvatarUrl: avatar,
         ended: ended,
+        recordingUpdates: recordingUpdates,
         onHangup: () => api.hangup(
           requestId: requestId,
           callId: result.callId,
@@ -314,6 +374,15 @@ class CallHostState extends ConsumerState<CallHost> {
             api.heartbeat(callId: result.callId, sessionUnitId: unit),
         refreshCredentials: () =>
             api.refreshToken(callId: result.callId, sessionUnitId: unit),
+        onRecordingConsent: (epoch, notice, request, decision) =>
+            api.setRecordingConsent(
+              callId: result.callId,
+              sessionUnitId: unit,
+              roomEpoch: epoch,
+              noticeVersion: notice,
+              requestId: request,
+              decision: decision,
+            ),
         onInviteMore: result.callMode != 2
             ? null
             : (context) async {

@@ -4,6 +4,8 @@ import 'package:flutter/material.dart';
 
 import '../../../../core/media/media_preview.dart';
 import '../../../../core/services/file/attachment_transfer_service.dart';
+import '../../../call/presentation/call_recording_history.dart';
+import '../../../call/presentation/shared_call_recording.dart';
 import '../../data/models/chat_message.dart';
 import '../../../session/data/models/session_summary_helpers.dart';
 import 'chat_message_presentation.dart';
@@ -69,22 +71,48 @@ class ChatMessageContentRenderer extends StatelessWidget {
     isMine: message.isMine,
   );
 
+  String? get _recordingShareId => RegExp(
+    r'^通话录制分享 gotoim://recording-share/([0-9a-f-]{36})$',
+    caseSensitive: false,
+  ).firstMatch(message.text)?.group(1);
+
   @override
   Widget build(BuildContext context) => switch (message.messageType) {
     _ when message.isDeleted => const Text('引用的消息已删除'),
     _ when message.isRollbacked => const Text('消息已撤回'),
-    20 => Row(
+    0
+        when _recordingShareId != null &&
+            presentation == ChatMessagePresentation.normal =>
+      SharedCallRecordingButton(
+        shareId: _recordingShareId!,
+        sessionUnitId: message.sessionUnitId,
+        apiBaseUrl: apiBaseUrl,
+      ),
+    20 => Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
       mainAxisSize: MainAxisSize.min,
       children: [
-        const Icon(Icons.call, size: 16),
-        const SizedBox(width: 6),
-        Flexible(
-          child: Text(
-            _callSummary,
-            maxLines: 2,
-            overflow: TextOverflow.ellipsis,
-          ),
+        Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const Icon(Icons.call, size: 16),
+            const SizedBox(width: 6),
+            Flexible(
+              child: Text(
+                _callSummary,
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+              ),
+            ),
+          ],
         ),
+        if (message.content['callId'] case final String callId
+            when callId.isNotEmpty &&
+                presentation == ChatMessagePresentation.normal)
+          CallRecordingHistoryButton(
+            callId: callId,
+            sessionUnitId: message.sessionUnitId,
+          ),
       ],
     ),
     5 => FileMessageContent(
