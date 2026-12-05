@@ -169,6 +169,7 @@ class ChatController extends ChangeNotifier implements ChatComposerController {
   MessageSyncProgress? _syncProgress;
   DateTime? _syncStartedAt;
   bool hasMore = true;
+  int _listEpoch = 0;
   Object? error;
 
   MessageSyncProgress? get syncProgress => _syncProgress;
@@ -651,12 +652,10 @@ class ChatController extends ChangeNotifier implements ChatComposerController {
             '[ChatTrace] ⏳ [3/5] deferred network sync triggered | '
             'totalElapsed=${_traceStopwatch.elapsedMilliseconds}ms',
           );
-          await _restoreActiveAiRun();
-          if (_isDisposed) return;
-          // The friend detail supplies the authoritative remote destination
-          // (AI/contact) and lastMessage. It must follow the local Friend cache
-          // directly, before subsequent message/read-state synchronization.
-          await _refreshFriendDetail();
+          await Future.wait(<Future<void>>[
+            _restoreActiveAiRun(),
+            _refreshFriendDetail(),
+          ]);
           if (_isDisposed) return;
           // SignalR may have been disconnected while the AI final message was
           // persisted.  Always run the incremental pull, including for a fresh
@@ -799,6 +798,7 @@ class ChatController extends ChangeNotifier implements ChatComposerController {
     error = null;
     notifyListeners();
     final watch = Stopwatch()..start();
+    final capturedEpoch = _listEpoch;
     try {
       final page = await _repository.loadHistory(
         ownerId: effectiveOwnerId,
@@ -806,7 +806,7 @@ class ChatController extends ChangeNotifier implements ChatComposerController {
         beforeScore: _messages.isEmpty ? null : _messages.last.score,
         limit: pageSize,
       );
-      if (_isDisposed) return;
+      if (_isDisposed || capturedEpoch != _listEpoch) return;
       if (page.items.isEmpty) {
         hasMore = page.hasMore;
       } else {
@@ -914,6 +914,9 @@ class ChatController extends ChangeNotifier implements ChatComposerController {
         pageSize: pageSize,
       );
       if (_isDisposed) return;
+      if (syncRes.mode != MessageLatestSyncMode.noop && error != null) {
+        error = null;
+      }
       if (syncRes.mode == MessageLatestSyncMode.appended) {
         final byId = <String, ChatMessage>{
           for (final item in _messages) item.localId: item,
@@ -925,15 +928,57 @@ class ChatController extends ChangeNotifier implements ChatComposerController {
           ..clear()
           ..addAll(byId.values);
         _deduplicateMessages();
+        _reanchorUnsentScores();
         _messages.sort((a, b) => b.score.compareTo(a.score));
       } else if (syncRes.mode == MessageLatestSyncMode.replaced) {
+        if (!_viewingLatest && _messages.isNotEmpty) {
+          final knownServerIds =
+              _messages.map((m) => m.serverId).whereType<int>().toSet();
+          final unseenCount =
+              syncRes.items
+                  .where(
+                    (m) => m.serverId != null && !knownServerIds.contains(m.serverId),
+                  )
+                  .length;
+          newMessageCount += unseenCount > 0 ? unseenCount : 1;
+          return;
+        }
+        _listEpoch++;
         final byId = <String, ChatMessage>{
           for (final item in syncRes.items) item.localId: item,
         };
+        final incomingClientIds =
+            syncRes.items
+                .map((m) => m.clientMessageId)
+                .whereType<String>()
+                .where((id) => id.isNotEmpty)
+                .toSet();
+        final incomingServerIds =
+            syncRes.items.map((m) => m.serverId).whereType<int>().toSet();
+        for (final existing in _messages) {
+          if (byId.containsKey(existing.localId)) continue;
+          if (existing.clientMessageId != null &&
+              incomingClientIds.contains(existing.clientMessageId)) {
+            continue;
+          }
+          if (existing.serverId != null &&
+              incomingServerIds.contains(existing.serverId)) {
+            continue;
+          }
+          final isUnsent = existing.serverId == null;
+          final isNewerThanHead =
+              syncRes.headServerId != null &&
+              existing.serverId != null &&
+              existing.serverId! > syncRes.headServerId!;
+          if (isUnsent || isNewerThanHead) {
+            byId[existing.localId] = existing;
+          }
+        }
         _messages
           ..clear()
           ..addAll(byId.values);
         _deduplicateMessages();
+        _reanchorUnsentScores();
         _messages.sort((a, b) => b.score.compareTo(a.score));
         hasMore = syncRes.hasMoreOlder;
       }
@@ -953,6 +998,24 @@ class ChatController extends ChangeNotifier implements ChatComposerController {
       isLongSyncing = false;
       if (!_isDisposed) {
         notifyListeners();
+      }
+    }
+  }
+
+  void _reanchorUnsentScores() {
+    var maxServerScore = 0;
+    for (final m in _messages) {
+      if (m.serverId != null && m.score > maxServerScore) {
+        maxServerScore = m.score;
+      }
+    }
+    if (maxServerScore <= 0) return;
+    var nextScore = maxServerScore;
+    for (var i = 0; i < _messages.length; i++) {
+      final m = _messages[i];
+      if (m.serverId == null && m.score <= maxServerScore) {
+        nextScore += 1;
+        _messages[i] = m.copyWith(score: nextScore);
       }
     }
   }
@@ -1729,11 +1792,21 @@ class ChatController extends ChangeNotifier implements ChatComposerController {
               sessionUnitId,
               targets.toList(),
             )
-            : await _repository.loadLocalLatest(
+            : (await _repository.loadInitialLocal(
               ownerId: effectiveOwnerId,
               sessionUnitId: sessionUnitId,
-            );
+              limit: pageSize,
+            )).items;
     if (_isDisposed) return;
+    int? minLoadedServerScore;
+    if (affected.isEmpty) {
+      for (final item in _messages) {
+        if (item.serverId != null &&
+            (minLoadedServerScore == null || item.score < minLoadedServerScore)) {
+          minLoadedServerScore = item.score;
+        }
+      }
+    }
     var receivedIncoming = false;
     for (final message in latest) {
       final known = _messages.any(
@@ -1741,6 +1814,13 @@ class ChatController extends ChangeNotifier implements ChatComposerController {
             item.localId == message.localId ||
             (item.serverId != null && item.serverId == message.serverId),
       );
+      if (affected.isEmpty &&
+          !known &&
+          message.serverId != null &&
+          minLoadedServerScore != null &&
+          message.score < minLoadedServerScore) {
+        continue;
+      }
       if (!known && !message.isMine && !message.isRollbacked) {
         receivedIncoming = true;
         _markLiveMessageForAnimation(message.localId);

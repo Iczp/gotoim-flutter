@@ -320,4 +320,38 @@ class MessageDao {
         )
         .toList(growable: false);
   }
+
+  Future<List<ChatMessage>> readInitialCertifiedPage({
+    required int ownerId,
+    required String sessionUnitId,
+    required int limit,
+    required int minCertifiedServerId,
+    required int maxCertifiedServerId,
+    bool earliest = false,
+  }) async {
+    final fetchLimit = (limit * 3).clamp(limit, 180);
+    final raw = await readPage(
+      ownerId: ownerId,
+      sessionUnitId: sessionUnitId,
+      limit: fetchLimit,
+    );
+    final result = <ChatMessage>[];
+    for (final msg in raw) {
+      final sid = msg.serverId;
+      if (sid == null) {
+        result.add(msg);
+        continue;
+      }
+      if (sid > maxCertifiedServerId) {
+        // 跳过未纳入权威覆盖段 S_head 的后台 SignalR 单条推送，防止首屏截断
+        continue;
+      }
+      if (!earliest && sid < minCertifiedServerId) {
+        break;
+      }
+      result.add(msg);
+      if (result.length >= limit) break;
+    }
+    return result;
+  }
 }

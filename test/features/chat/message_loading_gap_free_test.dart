@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'package:drift/drift.dart' show DatabaseConnection;
 import 'package:drift/native.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -349,5 +350,131 @@ void main() {
     expect(r3.mode, MessageLatestSyncMode.appended);
     expect(await repo.resolveLatestMinMessageId(ownerId: ownerId, sessionUnitId: unitId), 240);
     expect(await dao.hasCoverageRange(ownerId, unitId, minId: 180, maxId: 240), isTrue);
+  });
+
+  test('catches up concurrent send receipt (#702) and intervening peer (#701) after history replace', () async {
+    final historyGate = Completer<void>();
+    var latestCalls = 0;
+
+    final repo = MessageRepository(
+      api: MessageApi(
+        _StubApiClient(
+          onGet: (path, query) async {
+            if (path.contains('/latest')) {
+              latestCalls++;
+              if (latestCalls == 1) {
+                return {
+                  'items': [for (var i = 501; i <= 530; i++) _rawMessage(i)],
+                  'hasMore': true,
+                };
+              }
+              return {
+                'items': [_rawMessage(701), _rawMessage(702)],
+                'hasMore': false,
+              };
+            }
+            if (path.contains('/history')) {
+              await historyGate.future;
+              return {
+                'items': [for (var i = 700; i >= 671; i--) _rawMessage(i)],
+                'hasMore': true,
+              };
+            }
+            return {'items': <dynamic>[]};
+          },
+        ),
+      ),
+      dao: dao,
+    );
+
+    await dao.upsertAll([for (var i = 480; i <= 500; i++) _localMessage(i)]);
+    await dao.recordCoverageSegment(ownerId, unitId, min: 480, max: 500);
+
+    final syncFuture = repo.syncLatestOnEnter(ownerId: ownerId, sessionUnitId: unitId);
+    await Future<void>.delayed(const Duration(milliseconds: 20));
+
+    // Concurrent send receipt #702 lands in SQLite while history(30) is in flight
+    await dao.upsertAll([_localMessage(702)]);
+
+    historyGate.complete();
+    final res = await syncFuture;
+
+    expect(res.mode, MessageLatestSyncMode.replaced);
+    final ids = res.items.map((m) => m.serverId).toSet();
+    expect(ids.containsAll([671, 700, 701, 702]), isTrue);
+    expect(res.headServerId, 702);
+    expect(await repo.resolveLatestMinMessageId(ownerId: ownerId, sessionUnitId: unitId), 702);
+    repo.dispose();
+  });
+
+  test('preserves concurrent local receipt (#702) even when post-sync tail catch-up fails on weak network', () async {
+    final historyGate = Completer<void>();
+    var latestCalls = 0;
+
+    final repo = MessageRepository(
+      api: MessageApi(
+        _StubApiClient(
+          onGet: (path, query) async {
+            if (path.contains('/latest')) {
+              latestCalls++;
+              if (latestCalls == 1) {
+                return {
+                  'items': [for (var i = 501; i <= 530; i++) _rawMessage(i)],
+                  'hasMore': true,
+                };
+              }
+              throw Exception('weak network tail timeout');
+            }
+            if (path.contains('/history')) {
+              await historyGate.future;
+              return {
+                'items': [for (var i = 700; i >= 671; i--) _rawMessage(i)],
+                'hasMore': true,
+              };
+            }
+            return {'items': <dynamic>[]};
+          },
+        ),
+      ),
+      dao: dao,
+    );
+
+    await dao.upsertAll([for (var i = 480; i <= 500; i++) _localMessage(i)]);
+    await dao.recordCoverageSegment(ownerId, unitId, min: 480, max: 500);
+
+    final syncFuture = repo.syncLatestOnEnter(ownerId: ownerId, sessionUnitId: unitId);
+    await Future<void>.delayed(const Duration(milliseconds: 20));
+    await dao.upsertAll([_localMessage(702)]);
+
+    historyGate.complete();
+    final res = await syncFuture;
+
+    expect(res.mode, MessageLatestSyncMode.replaced);
+    final ids = res.items.map((m) => m.serverId).toSet();
+    expect(ids.containsAll([671, 700, 702]), isTrue);
+    repo.dispose();
+  });
+
+  test('first-paint loadInitialLocal anchors to B_head so unverified SignalR push (#701) never truncates S_head', () async {
+    final repo = MessageRepository(
+      api: MessageApi(_StubApiClient(onGet: (_, _) async => {'items': <dynamic>[]})),
+      dao: dao,
+    );
+
+    await dao.upsertAll([for (var i = 671; i <= 700; i++) _localMessage(i)]);
+    await dao.recordCoverageSegment(ownerId, unitId, min: 671, max: 700);
+    // Unverified SignalR push #701 above B_head=700 without coverage segment
+    await dao.upsertAll([_localMessage(701)]);
+
+    final firstPaint = await repo.loadInitialLocal(
+      ownerId: ownerId,
+      sessionUnitId: unitId,
+      limit: 30,
+    );
+
+    expect(firstPaint.items.length, 30);
+    expect(firstPaint.items.first.serverId, 700);
+    expect(firstPaint.items.last.serverId, 671);
+    repo.dispose();
   });
 }

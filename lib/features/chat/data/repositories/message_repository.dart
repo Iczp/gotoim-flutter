@@ -145,6 +145,12 @@ class MessageRepository {
       ownerId: local.ownerId,
       sessionUnitId: local.sessionUnitId,
     );
+    if (local.serverId != null) {
+      schedulePostSendCatchUp(
+        ownerId: local.ownerId,
+        sessionUnitId: local.sessionUnitId,
+      );
+    }
     return local;
   }
 
@@ -153,7 +159,9 @@ class MessageRepository {
   final SessionChangeBus? _sessionChangeBus;
   final Map<String, Future<void>> _changeSyncInFlight = {};
   final Map<String, Future<List<ChatMessage>>> _latestInFlight = {};
+  final Map<String, Future<MessageLatestSyncResult>> _syncLatestInFlight = {};
   final Map<String, Timer> _latestRetries = {};
+  final Map<String, Timer> _postSendCatchUpTimers = {};
   final StreamController<MessageSyncProgress> _syncProgressController =
       StreamController<MessageSyncProgress>.broadcast();
   final Map<int, MessageSyncProgress> _activeSyncProgressByOwner = {};
@@ -183,8 +191,50 @@ class MessageRepository {
       timer.cancel();
     }
     _latestRetries.clear();
+    for (final timer in _postSendCatchUpTimers.values) {
+      timer.cancel();
+    }
+    _postSendCatchUpTimers.clear();
     _activeSyncProgressByOwner.clear();
     unawaited(_syncProgressController.close());
+  }
+
+  void schedulePostSendCatchUp({
+    required int ownerId,
+    required String sessionUnitId,
+  }) {
+    if (_disposed) return;
+    final key = '$ownerId:$sessionUnitId';
+    _postSendCatchUpTimers.remove(key)?.cancel();
+    _postSendCatchUpTimers[key] = Timer(const Duration(milliseconds: 200), () async {
+      _postSendCatchUpTimers.remove(key);
+      if (_disposed) return;
+      try {
+        final minId = await resolveLatestMinMessageId(
+          ownerId: ownerId,
+          sessionUnitId: sessionUnitId,
+        );
+        if (_disposed || minId == null) return;
+        final maxLocal = await _dao.maxServerId(ownerId, sessionUnitId);
+        if (_disposed || maxLocal <= minId) return;
+        final tail = await _catchUpTailAfterSync(
+          ownerId: ownerId,
+          sessionUnitId: sessionUnitId,
+          baseServerId: minId,
+        );
+        if (_disposed || tail.extraItems.isEmpty) return;
+        _sessionChangeBus?.publish(
+          ownerId: ownerId,
+          sessionUnitId: sessionUnitId,
+          messageIds: tail.extraItems
+              .map((m) => m.serverId)
+              .whereType<int>()
+              .toList(growable: false),
+        );
+      } catch (e) {
+        debugPrint('[schedulePostSendCatchUp] skipped: $e');
+      }
+    });
   }
 
   void _checkActive() {
@@ -385,6 +435,12 @@ class MessageRepository {
     _checkActive();
     await _dao.upsertAll(<ChatMessage>[result]);
     await _updateSessionSummary(result);
+    if (result.serverId != null) {
+      schedulePostSendCatchUp(
+        ownerId: result.ownerId,
+        sessionUnitId: result.sessionUnitId,
+      );
+    }
     return result;
   }
 
@@ -582,6 +638,12 @@ class MessageRepository {
     _checkActive();
     await _dao.upsertAll(<ChatMessage>[result]);
     await _updateSessionSummary(result);
+    if (result.serverId != null) {
+      schedulePostSendCatchUp(
+        ownerId: result.ownerId,
+        sessionUnitId: result.sessionUnitId,
+      );
+    }
     return result;
   }
 
@@ -590,11 +652,22 @@ class MessageRepository {
     required String sessionUnitId,
     int limit = 10,
   }) async {
-    final local = await _dao.readPage(
-      ownerId: ownerId,
-      sessionUnitId: sessionUnitId,
-      limit: limit,
-    );
+    final headSeg = await _dao.getHeadCoverageSegment(ownerId, sessionUnitId);
+    final local =
+        headSeg != null
+            ? await _dao.readInitialCertifiedPage(
+              ownerId: ownerId,
+              sessionUnitId: sessionUnitId,
+              limit: limit,
+              minCertifiedServerId: headSeg.min,
+              maxCertifiedServerId: headSeg.max,
+              earliest: headSeg.earliest,
+            )
+            : await _dao.readPage(
+              ownerId: ownerId,
+              sessionUnitId: sessionUnitId,
+              limit: limit,
+            );
     // 本地无消息时，忽略 loadedAll flag，始终允许向远端拉取。
     // loadedAll=true 可能是残留状态（数据库清空、账号切换后未重置），
     // 不能用来阻断首次远端加载。
@@ -604,6 +677,10 @@ class MessageRepository {
         'requested=$limit added=0 → hasMore=true (ignoring loadedAll flag)',
       );
       return MessagePage(const <ChatMessage>[], true);
+    }
+
+    if (headSeg != null && !headSeg.earliest && local.length < limit) {
+      return MessagePage(local, true);
     }
 
     // 首屏防断层：若已有连续覆盖段，扫描本地列表中的相邻服务端消息，遇空洞即截断
@@ -1232,6 +1309,12 @@ class MessageRepository {
     _checkActive();
     await _dao.upsertAll(<ChatMessage>[local]);
     await _updateSessionSummary(local);
+    if (local.serverId != null) {
+      schedulePostSendCatchUp(
+        ownerId: local.ownerId,
+        sessionUnitId: local.sessionUnitId,
+      );
+    }
     return local;
   }
 
@@ -1501,6 +1584,12 @@ class MessageRepository {
     _checkActive();
     await _dao.upsertAll(<ChatMessage>[result]);
     await _updateSessionSummary(result);
+    if (result.serverId != null) {
+      schedulePostSendCatchUp(
+        ownerId: result.ownerId,
+        sessionUnitId: result.sessionUnitId,
+      );
+    }
     return result;
   }
 
@@ -1653,6 +1742,12 @@ class MessageRepository {
     _checkActive();
     await _dao.upsertAll(<ChatMessage>[result]);
     await _updateSessionSummary(result);
+    if (result.serverId != null) {
+      schedulePostSendCatchUp(
+        ownerId: result.ownerId,
+        sessionUnitId: result.sessionUnitId,
+      );
+    }
     return result;
   }
 
@@ -1721,6 +1816,12 @@ class MessageRepository {
     _checkActive();
     await _dao.upsertAll(<ChatMessage>[result]);
     await _updateSessionSummary(result);
+    if (result.serverId != null) {
+      schedulePostSendCatchUp(
+        ownerId: result.ownerId,
+        sessionUnitId: result.sessionUnitId,
+      );
+    }
     return result;
   }
 
@@ -1762,6 +1863,28 @@ class MessageRepository {
     required int ownerId,
     required String sessionUnitId,
     int pageSize = 30,
+  }) {
+    final key = '$ownerId:$sessionUnitId';
+    final existing = _syncLatestInFlight[key];
+    if (existing != null) return existing;
+    final future = _syncLatestOnEnterImpl(
+      ownerId: ownerId,
+      sessionUnitId: sessionUnitId,
+      pageSize: pageSize,
+    );
+    _syncLatestInFlight[key] = future;
+    future.whenComplete(() {
+      if (identical(_syncLatestInFlight[key], future)) {
+        _syncLatestInFlight.remove(key);
+      }
+    });
+    return future;
+  }
+
+  Future<MessageLatestSyncResult> _syncLatestOnEnterImpl({
+    required int ownerId,
+    required String sessionUnitId,
+    int pageSize = 30,
   }) async {
     _checkActive();
     final minId = await resolveLatestMinMessageId(
@@ -1800,12 +1923,18 @@ class MessageRepository {
           );
           await _dao.writeMessageWatermark(ownerId, sessionUnitId, maxReturned);
         }
+        final tail = await _catchUpTailAfterSync(
+          ownerId: ownerId,
+          sessionUnitId: sessionUnitId,
+          baseServerId: maxReturned > 0 ? maxReturned : null,
+          pageSize: pageSize,
+        );
         final unsent = await _dao.readUnsentMessages(ownerId, sessionUnitId);
         return MessageLatestSyncResult(
           mode: MessageLatestSyncMode.replaced,
-          items: <ChatMessage>[...history.items, ...unsent],
+          items: _mergeSyncItems(history.items, tail.extraItems, unsent),
           hasMoreOlder: hasMore,
-          headServerId: maxReturned > 0 ? maxReturned : null,
+          headServerId: tail.headServerId ?? (maxReturned > 0 ? maxReturned : null),
         );
       } catch (e) {
         debugPrint('[syncLatestOnEnter][cold-error] $e');
@@ -1928,16 +2057,112 @@ class MessageRepository {
         );
         await _dao.writeMessageWatermark(ownerId, sessionUnitId, maxHist);
       }
+      final tail = await _catchUpTailAfterSync(
+        ownerId: ownerId,
+        sessionUnitId: sessionUnitId,
+        baseServerId: maxHist > 0 ? maxHist : null,
+        pageSize: pageSize,
+      );
       final unsent = await _dao.readUnsentMessages(ownerId, sessionUnitId);
       return MessageLatestSyncResult(
         mode: MessageLatestSyncMode.replaced,
-        items: <ChatMessage>[...history.items, ...unsent],
+        items: _mergeSyncItems(history.items, tail.extraItems, unsent),
         hasMoreOlder: histHasMore,
-        headServerId: maxHist > 0 ? maxHist : null,
+        headServerId: tail.headServerId ?? (maxHist > 0 ? maxHist : null),
       );
     } catch (e) {
       debugPrint('[syncLatestOnEnter][history-fallback] $e');
       return await commitProbeFallback();
+    }
+  }
+
+  List<ChatMessage> _mergeSyncItems(
+    List<ChatMessage> primary,
+    List<ChatMessage> extra, [
+    List<ChatMessage> unsent = const <ChatMessage>[],
+  ]) {
+    if (extra.isEmpty && unsent.isEmpty) return primary;
+    final byKey = <String, ChatMessage>{};
+    for (final m in primary) {
+      byKey[m.localId] = m;
+    }
+    for (final m in extra) {
+      byKey[m.localId] = m;
+    }
+    for (final m in unsent) {
+      byKey.putIfAbsent(m.localId, () => m);
+    }
+    return byKey.values.toList(growable: false);
+  }
+
+  Future<({List<ChatMessage> extraItems, int? headServerId})> _catchUpTailAfterSync({
+    required int ownerId,
+    required String sessionUnitId,
+    required int? baseServerId,
+    int pageSize = 30,
+  }) async {
+    if (baseServerId == null || baseServerId <= 0) {
+      return (extraItems: const <ChatMessage>[], headServerId: baseServerId);
+    }
+    final maxLocal = await _dao.maxServerId(ownerId, sessionUnitId);
+    if (maxLocal <= baseServerId) {
+      return (extraItems: const <ChatMessage>[], headServerId: baseServerId);
+    }
+
+    Future<({List<ChatMessage> extraItems, int? headServerId})> fallbackLocalTail() async {
+      final recent = await _dao.readPage(
+        ownerId: ownerId,
+        sessionUnitId: sessionUnitId,
+        limit: 50,
+      );
+      final localTail = recent
+          .where((m) => m.serverId != null && m.serverId! > baseServerId)
+          .toList(growable: false);
+      return (extraItems: localTail, headServerId: baseServerId);
+    }
+
+    try {
+      final res = await _api.latest(
+        ownerId: ownerId,
+        sessionUnitId: sessionUnitId,
+        limit: pageSize,
+        minMessageId: baseServerId,
+      );
+      _checkActive();
+      final valid = res.items
+          .where((m) => m.serverId != null && m.serverId! > baseServerId)
+          .toList(growable: false);
+      if (valid.isEmpty) {
+        return await fallbackLocalTail();
+      }
+      await _dao.upsertAll(valid);
+      await _piggybackSenders(ownerId, sessionUnitId, valid);
+      final maxTail = valid.fold<int>(
+        baseServerId,
+        (max, m) => (m.serverId ?? 0) > max ? m.serverId! : max,
+      );
+      await _dao.recordCoverageSegment(
+        ownerId,
+        sessionUnitId,
+        min: baseServerId,
+        max: maxTail,
+      );
+      await _dao.writeMessageWatermark(ownerId, sessionUnitId, maxTail);
+      final recent = await _dao.readPage(
+        ownerId: ownerId,
+        sessionUnitId: sessionUnitId,
+        limit: 30,
+      );
+      final trailing = recent
+          .where((m) => m.serverId != null && m.serverId! > maxTail)
+          .toList(growable: false);
+      return (
+        extraItems: _mergeSyncItems(valid, trailing),
+        headServerId: maxTail,
+      );
+    } catch (e) {
+      debugPrint('[catchUpTailAfterSync][fallback] base=$baseServerId error=$e');
+      return await fallbackLocalTail();
     }
   }
 
