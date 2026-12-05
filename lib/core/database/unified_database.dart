@@ -764,6 +764,17 @@ class UnifiedDatabase {
     );
   }
 
+  Future<void> deleteSettingsByGroupAndPrefix({
+    required String group,
+    required String prefix,
+  }) async {
+    await initialize();
+    await _connection.runDelete(
+      'DELETE FROM Settings WHERE [group] = ? AND substr(id, 1, ?) = ?',
+      <Object?>[group, prefix.length, prefix],
+    );
+  }
+
   /// Persists remote session-unit summaries without deleting local records
   /// that are outside the current server page.
   Future<void> upsertFriendRows(List<Map<String, Object?>> rows) async {

@@ -477,4 +477,65 @@ void main() {
     expect(firstPaint.items.last.serverId, 671);
     repo.dispose();
   });
+
+  test('caps disjoint coverage_segments per session at 20 and cleans legacy message-history rows', () async {
+    // Seed legacy per-cursor rows in Settings
+    await dao.writeHistoryCoverage(ownerId, unitId, null, {'min': 1, 'max': 10, 'earliest': false});
+    await dao.writeHistoryCoverage(ownerId, unitId, 10000000, {'min': 1, 'max': 5, 'earliest': false});
+    expect(await dao.readHistoryCoverage(ownerId, unitId, null), isNotNull);
+    expect(await dao.readHistoryCoverage(ownerId, unitId, 10000000), isNotNull);
+
+    for (var i = 1; i <= 25; i++) {
+      final minId = i * 100;
+      await dao.recordCoverageSegment(ownerId, unitId, min: minId, max: minId + 10);
+    }
+
+    final segments = await dao.readCoverageSegments(ownerId, unitId);
+    expect(segments.length, MessageDao.maxCoverageSegmentsPerSession);
+    expect(segments.first.max, 610);
+    expect(segments.last.max, 2510);
+
+    // Legacy message-history rows should have been pruned
+    expect(await dao.readHistoryCoverage(ownerId, unitId, null), isNull);
+    expect(await dao.readHistoryCoverage(ownerId, unitId, 10000000), isNull);
+  });
+
+  test('loadHistory and loadNewerMessages do not create legacy per-cursor message-history rows', () async {
+    final repo = MessageRepository(
+      api: MessageApi(
+        _StubApiClient(
+          onGet: (path, query) async {
+            if (path.contains('/history')) {
+              return {
+                'items': [_rawMessage(50), _rawMessage(49)],
+                'hasMore': true,
+              };
+            }
+            if (path.contains('/latest')) {
+              return {
+                'items': [_rawMessage(51)],
+                'hasMore': false,
+              };
+            }
+            return {'items': <dynamic>[]};
+          },
+        ),
+      ),
+      dao: dao,
+    );
+
+    await repo.loadHistory(ownerId: ownerId, sessionUnitId: unitId, limit: 2);
+    await repo.loadNewerMessages(
+      ownerId: ownerId,
+      sessionUnitId: unitId,
+      afterScore: 50 * 1000000,
+      afterServerId: 50,
+      limit: 30,
+    );
+
+    expect(await dao.readHistoryCoverage(ownerId, unitId, null), isNull);
+    expect(await dao.readHistoryCoverage(ownerId, unitId, 50 * 1000000), isNull);
+    expect(await dao.hasCoverageRange(ownerId, unitId, minId: 49, maxId: 51), isTrue);
+    repo.dispose();
+  });
 }

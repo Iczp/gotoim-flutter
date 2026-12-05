@@ -742,18 +742,26 @@ class MessageRepository {
 
     var isLocalCovered = false;
     final segments = await _dao.readCoverageSegments(ownerId, sessionUnitId);
-    if (segments.isNotEmpty && highest > 0 && lowest > 0) {
-      final rangeCovered = await _dao.hasCoverageRange(
-        ownerId,
-        sessionUnitId,
-        minId: lowest,
-        maxId: highest,
-      );
-      final reachedEarliest = segments.any((s) => s.earliest && s.max >= highest);
-      if (rangeCovered && (local.length >= limit || reachedEarliest)) {
-        return MessagePage(local, !reachedEarliest || local.length >= limit);
+    if (segments.isNotEmpty) {
+      if (beforeScore != null &&
+          local.isEmpty &&
+          highest > 0 &&
+          segments.any((s) => s.earliest && s.max >= highest)) {
+        return const MessagePage(<ChatMessage>[], false);
       }
-      isLocalCovered = rangeCovered;
+      if (highest > 0 && lowest > 0) {
+        final rangeCovered = await _dao.hasCoverageRange(
+          ownerId,
+          sessionUnitId,
+          minId: lowest,
+          maxId: highest,
+        );
+        final reachedEarliest = segments.any((s) => s.earliest && s.max >= highest);
+        if (rangeCovered && (local.length >= limit || reachedEarliest)) {
+          return MessagePage(local, !reachedEarliest || local.length >= limit);
+        }
+        isLocalCovered = rangeCovered;
+      }
     } else {
       final covered = await _dao.readHistoryCoverage(
         ownerId,
@@ -812,11 +820,6 @@ class MessageRepository {
           earliest: !hasMore,
         );
       }
-      await _dao.writeHistoryCoverage(ownerId, sessionUnitId, beforeScore, {
-        'min': minReturned,
-        'max': maxReturned,
-        'earliest': !hasMore,
-      });
       debugPrint(
         '[loadMessages][remote] session=$sessionUnitId maxMessageId=$maxMessageId '
         'received=${remote.items.length} persisted=${remote.items.length}',
@@ -954,22 +957,43 @@ class MessageRepository {
       limit: limit,
     );
 
-    final covered = await _dao.readHistoryCoverage(
-      ownerId,
-      sessionUnitId,
-      afterScore,
-    );
     var isLocalCovered = false;
-    if (covered != null && local.length >= limit) {
-      final lowest = local.isEmpty ? 0 : local.first.serverId ?? 0;
-      final highest = local.where((m) => m.serverId != null)
-          .fold<int>(0, (max, m) => m.serverId! > max ? m.serverId! : max);
-      final coveredMin = covered['min'] as int? ?? 0;
-      final coveredMax = covered['max'] as int? ?? 0;
-      isLocalCovered =
-          coveredMax > 0 && highest <= coveredMax && lowest >= coveredMin;
-      if (isLocalCovered) {
-        return MessagePage(local, true);
+    final segments = await _dao.readCoverageSegments(ownerId, sessionUnitId);
+    if (segments.isNotEmpty) {
+      if (local.isNotEmpty) {
+        final highest = local
+            .where((m) => m.serverId != null)
+            .fold<int>(0, (max, m) => m.serverId! > max ? m.serverId! : max);
+        if (highest > 0) {
+          isLocalCovered = await _dao.hasCoverageRange(
+            ownerId,
+            sessionUnitId,
+            minId: afterServerId,
+            maxId: highest,
+          );
+        }
+        if (isLocalCovered && local.length >= limit) {
+          return MessagePage(local, true);
+        }
+      }
+    } else {
+      final covered = await _dao.readHistoryCoverage(
+        ownerId,
+        sessionUnitId,
+        afterScore,
+      );
+      if (covered != null && local.length >= limit) {
+        final lowest = local.isEmpty ? 0 : local.first.serverId ?? 0;
+        final highest = local
+            .where((m) => m.serverId != null)
+            .fold<int>(0, (max, m) => m.serverId! > max ? m.serverId! : max);
+        final coveredMin = covered['min'] as int? ?? 0;
+        final coveredMax = covered['max'] as int? ?? 0;
+        isLocalCovered =
+            coveredMax > 0 && highest <= coveredMax && lowest >= coveredMin;
+        if (isLocalCovered) {
+          return MessagePage(local, true);
+        }
       }
     }
 
@@ -987,11 +1011,12 @@ class MessageRepository {
           afterServerId,
           (max, m) => (m.serverId ?? 0) > max ? m.serverId! : max,
         );
-        await _dao.writeHistoryCoverage(ownerId, sessionUnitId, afterScore, {
-          'min': afterServerId,
-          'max': maxRemoteId,
-          'earliest': false,
-        });
+        await _dao.recordCoverageSegment(
+          ownerId,
+          sessionUnitId,
+          min: afterServerId,
+          max: maxRemoteId,
+        );
       }
       final refreshed = await _dao.readNewerPage(
         ownerId: ownerId,

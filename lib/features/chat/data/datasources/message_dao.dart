@@ -27,6 +27,8 @@ class CoverageSegment {
 }
 
 class MessageDao {
+  static const int maxCoverageSegmentsPerSession = 20;
+
   MessageDao(this._database, {this.syncNamespace = ''});
   final UnifiedDatabase _database;
   final String syncNamespace;
@@ -216,6 +218,9 @@ class MessageDao {
   String _segmentsKey(int owner, String unit) =>
       'coverage_segments:$syncNamespace:$owner:$unit';
 
+  String _historyPrefix(int owner, String unit) =>
+      'message-history:v2:$syncNamespace:$owner:$unit:';
+
   Future<List<CoverageSegment>> readCoverageSegments(
     int owner,
     String unit,
@@ -265,12 +270,19 @@ class MessageDao {
       ),
     );
     retained.sort((a, b) => a.max.compareTo(b.max));
+    final bounded = retained.length > maxCoverageSegmentsPerSession
+        ? retained.sublist(retained.length - maxCoverageSegmentsPerSession)
+        : retained;
     await _database.writeSettingValue(
       id: _segmentsKey(owner, unit),
       group: 'message-coverage',
-      value: jsonEncode(retained.map((s) => s.toJson()).toList(growable: false)),
+      value: jsonEncode(bounded.map((s) => s.toJson()).toList(growable: false)),
     );
-    return retained;
+    await _database.deleteSettingsByGroupAndPrefix(
+      group: 'message-history',
+      prefix: _historyPrefix(owner, unit),
+    );
+    return bounded;
   }
 
   Future<CoverageSegment?> getHeadCoverageSegment(
