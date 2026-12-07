@@ -137,7 +137,7 @@ class ChatController extends ChangeNotifier implements ChatComposerController {
     );
   }
   static const pageSize = 30;
-  static const initialPageSize = 10;
+  static const initialPageSize = pageSize;
   final TypingIndicatorService _typingService = TypingIndicatorService();
   final MessageRepository _repository;
   final SessionRepository _sessionRepository;
@@ -154,6 +154,7 @@ class ChatController extends ChangeNotifier implements ChatComposerController {
   final String sessionUnitId;
   int get effectiveOwnerId => ownerId > 0 ? ownerId : (friend?.ownerId ?? 0);
   final List<ChatMessage> _messages = <ChatMessage>[];
+  final Set<int> _deferredLiveMessageIds = <int>{};
   final Set<String> _liveAnimatedMessageIds = <String>{};
   final Map<String, SelectedFile> _pendingFiles = <String, SelectedFile>{};
   final Map<String, Uint8List> _imagePreviews = <String, Uint8List>{};
@@ -237,6 +238,7 @@ class ChatController extends ChangeNotifier implements ChatComposerController {
   ChatMessage? quoting;
   bool selectionMode = false;
   int newMessageCount = 0;
+  bool hasUncountedNewMessages = false;
   bool _viewingLatest = true;
   int? _lastSubmittedReadMessageId;
   int? _initialUnreadDividerMessageId;
@@ -941,6 +943,7 @@ class ChatController extends ChangeNotifier implements ChatComposerController {
                   )
                   .length;
           newMessageCount += unseenCount > 0 ? unseenCount : 1;
+          hasUncountedNewMessages = true;
           return;
         }
         _listEpoch++;
@@ -998,6 +1001,7 @@ class ChatController extends ChangeNotifier implements ChatComposerController {
       isLongSyncing = false;
       if (!_isDisposed) {
         notifyListeners();
+        unawaited(_flushDeferredLiveMessages());
       }
     }
   }
@@ -1740,6 +1744,7 @@ class ChatController extends ChangeNotifier implements ChatComposerController {
     }
     _lastSubmittedReadMessageId = messageId;
     newMessageCount = 0;
+    hasUncountedNewMessages = false;
     try {
       final updatedFriend = await _repository.setRead(
         ownerId: ownerId,
@@ -1762,14 +1767,70 @@ class ChatController extends ChangeNotifier implements ChatComposerController {
 
   void clearNewMessageCount() {
     newMessageCount = 0;
+    hasUncountedNewMessages = false;
     notifyListeners();
     unawaited(markLatestRead());
+  }
+
+  /// Switch to the newest certified local page after reading an older window.
+  Future<void> jumpToLatest() async {
+    if (_isDisposed) return;
+    final epoch = ++_listEpoch;
+    final page = await _repository.loadInitialLocal(
+      ownerId: effectiveOwnerId,
+      sessionUnitId: sessionUnitId,
+      limit: initialPageSize,
+    );
+    if (_isDisposed || epoch != _listEpoch) return;
+    if (page.items.isNotEmpty) {
+      final head = page.items
+          .map((message) => message.serverId ?? 0)
+          .fold<int>(0, (max, id) => id > max ? id : max);
+      final merged = <String, ChatMessage>{
+        for (final item in page.items) item.localId: item,
+      };
+      for (final item in _messages) {
+        if (item.serverId == null || item.serverId! > head) {
+          merged[item.localId] = item;
+        }
+      }
+      _messages
+        ..clear()
+        ..addAll(merged.values);
+      _deduplicateMessages();
+      _reanchorUnsentScores();
+      _messages.sort((a, b) => b.score.compareTo(a.score));
+      hasMore = page.hasMore;
+    }
+    _viewingLatest = true;
+    clearNewMessageCount();
   }
 
   void setViewingLatest(bool value) {
     if (_viewingLatest == value) return;
     _viewingLatest = value;
     if (value) clearNewMessageCount();
+  }
+
+  Future<void> _flushDeferredLiveMessages() async {
+    if (_isDisposed || isLoadingLatest || _deferredLiveMessageIds.isEmpty) return;
+    final head = await _repository.resolveLatestMinMessageId(
+      ownerId: effectiveOwnerId,
+      sessionUnitId: sessionUnitId,
+    );
+    if (_isDisposed || head == null) return;
+    final covered = _deferredLiveMessageIds.where((id) => id <= head).toList();
+    if (covered.isNotEmpty) {
+      await _reloadFromLocalChange(messageIds: covered);
+    }
+    if (!_isDisposed && _deferredLiveMessageIds.isNotEmpty) {
+      _repository.scheduleMessageGapRecovery(
+        ownerId: effectiveOwnerId,
+        sessionUnitId: sessionUnitId,
+        minMessageId: head,
+        limit: pageSize,
+      );
+    }
   }
 
   Future<void> _reloadFromLocalChange({
@@ -1798,6 +1859,13 @@ class ChatController extends ChangeNotifier implements ChatComposerController {
               limit: pageSize,
             )).items;
     if (_isDisposed) return;
+    final head = isLoadingLatest || _deferredLiveMessageIds.isNotEmpty
+        ? await _repository.resolveLatestMinMessageId(
+          ownerId: effectiveOwnerId,
+          sessionUnitId: sessionUnitId,
+        )
+        : null;
+    if (_isDisposed) return;
     int? minLoadedServerScore;
     if (affected.isEmpty) {
       for (final item in _messages) {
@@ -1814,6 +1882,14 @@ class ChatController extends ChangeNotifier implements ChatComposerController {
             item.localId == message.localId ||
             (item.serverId != null && item.serverId == message.serverId),
       );
+      final id = message.serverId;
+      if (!known && !message.isMine && id != null && head != null &&
+          _messages.isNotEmpty && id > head &&
+          (isLoadingLatest || _deferredLiveMessageIds.isNotEmpty)) {
+        _deferredLiveMessageIds.add(id);
+        continue;
+      }
+      if (id != null) _deferredLiveMessageIds.remove(id);
       if (affected.isEmpty &&
           !known &&
           message.serverId != null &&

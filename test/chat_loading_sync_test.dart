@@ -53,27 +53,29 @@ class _Client implements ApiClient {
     if (path.endsWith('/changes/heads')) {
       if (failChanges) throw StateError('sync temporarily unavailable');
       return {
-        'items': [
-          {
-            'sessionUnitId': 'unit',
-            'epoch': 'epoch-1',
-            'headSeq': '1',
-            'minSeq': '0',
+            'items': [
+              {
+                'sessionUnitId': 'unit',
+                'epoch': 'epoch-1',
+                'headSeq': '1',
+                'minSeq': '0',
+              },
+            ],
           }
-        ]
-      } as T;
+          as T;
     }
     if (path.endsWith('/changes/incremental')) {
       if (failChanges) throw StateError('sync temporarily unavailable');
       return {
-        'epoch': 'epoch-1',
-        'headSeq': '1',
-        'minSeq': '0',
-        'nextSeq': '1',
-        'hasMore': false,
-        'resetRequired': false,
-        'items': [],
-      } as T;
+            'epoch': 'epoch-1',
+            'headSeq': '1',
+            'minSeq': '0',
+            'nextSeq': '1',
+            'hasMore': false,
+            'resetRequired': false,
+            'items': [],
+          }
+          as T;
     }
     if (path.endsWith('/by-ids')) {
       return {'items': []} as T;
@@ -166,6 +168,168 @@ class _Settings implements ChatSettingsRepository {
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   test(
+    'returning to latest opens the newer certified page after reading old history',
+    () async {
+      final database = UnifiedDatabase(
+        DatabaseConnection(NativeDatabase.memory()),
+      );
+      addTearDown(database.close);
+      final dao = MessageDao(database);
+      ChatMessage message(int id) => ChatMessage.fromJson(
+        {
+          'id': id,
+          'content': {'text': 'message $id'},
+        },
+        ownerId: 1,
+        sessionUnitId: 'unit',
+      );
+      await dao.upsertAll([message(1), message(2)]);
+      await dao.recordCoverageSegment(1, 'unit', min: 1, max: 2);
+      final bus = SessionChangeBus();
+      addTearDown(bus.dispose);
+      final controller = ChatController(
+        MessageRepository(
+          api: MessageApi(_Client()),
+          dao: dao,
+          sessionChangeBus: bus,
+        ),
+        _Sessions(),
+        filePickerService: _Files(),
+        attachmentTransferService: _Transfer(),
+        mediaService: _Media(),
+        audioPlaybackService: _Audio(),
+        sessionChangeBus: bus,
+        clipboardService: _Clipboard(),
+        chatSettingsRepository: _Settings(),
+        aiStreamChangeBus: AiStreamChangeBus(),
+        signalRGateway: _Gateway(),
+        ownerId: 1,
+        sessionUnitId: 'unit',
+        initialTitle: 'cached',
+      );
+      addTearDown(controller.dispose);
+      await controller.initialize();
+      controller.setViewingLatest(false);
+      await dao.upsertAll(List.generate(30, (index) => message(100 + index)));
+      await dao.recordCoverageSegment(1, 'unit', min: 100, max: 129);
+      expect(controller.messageByServerId(129), isNull);
+      await controller.jumpToLatest();
+      expect(controller.messages.first.serverId, 129);
+      expect(controller.messageByServerId(1), isNull);
+      expect(controller.hasMore, isTrue);
+    },
+  );
+  test(
+    'a realtime message above certified coverage is displayed in an open chat',
+    () async {
+      final database = UnifiedDatabase(
+        DatabaseConnection(NativeDatabase.memory()),
+      );
+      addTearDown(database.close);
+      final dao = MessageDao(database);
+      await dao.upsertAll([
+        ChatMessage.fromJson(
+          {
+            'id': 5,
+            'content': {'text': 'cached'},
+          },
+          ownerId: 1,
+          sessionUnitId: 'unit',
+        ),
+      ]);
+      await dao.recordCoverageSegment(1, 'unit', min: 5, max: 5);
+      final bus = SessionChangeBus();
+      addTearDown(bus.dispose);
+      final repo = MessageRepository(
+        api: MessageApi(_Client()),
+        dao: dao,
+        sessionChangeBus: bus,
+      );
+      final controller = ChatController(
+        repo,
+        _Sessions(),
+        filePickerService: _Files(),
+        attachmentTransferService: _Transfer(),
+        mediaService: _Media(),
+        audioPlaybackService: _Audio(),
+        sessionChangeBus: bus,
+        clipboardService: _Clipboard(),
+        chatSettingsRepository: _Settings(),
+        aiStreamChangeBus: AiStreamChangeBus(),
+        signalRGateway: _Gateway(),
+        ownerId: 1,
+        sessionUnitId: 'unit',
+        initialTitle: 'cached',
+      );
+      addTearDown(controller.dispose);
+      await controller.initialize();
+      await repo.applyRealtimePayload(
+        ownerId: 1,
+        sessionUnitId: 'unit',
+        payload: {
+          'id': 6,
+          'senderSessionUnitId': 'peer',
+          'content': {'text': 'live'},
+        },
+      );
+      for (var i = 0; i < 100 && controller.messageByServerId(6) == null; i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+      }
+      expect(controller.messageByServerId(6)?.text, 'live');
+      expect((await dao.getHeadCoverageSegment(1, 'unit'))?.max, 5);
+    },
+  );
+  test('cached chat entry displays the latest 30 local messages', () async {
+    final database = UnifiedDatabase(
+      DatabaseConnection(NativeDatabase.memory()),
+    );
+    addTearDown(database.close);
+    final dao = MessageDao(database);
+    await dao.upsertAll(
+      List.generate(
+        35,
+        (index) => ChatMessage.fromJson(
+          {
+            'id': index + 1,
+            'content': {'text': 'cached $index'},
+          },
+          ownerId: 1,
+          sessionUnitId: 'unit',
+        ),
+      ),
+    );
+    final bus = SessionChangeBus();
+    addTearDown(bus.dispose);
+    final client = _Client();
+    final controller = ChatController(
+      MessageRepository(
+        api: MessageApi(client),
+        dao: dao,
+        sessionChangeBus: bus,
+      ),
+      _Sessions(),
+      filePickerService: _Files(),
+      attachmentTransferService: _Transfer(),
+      mediaService: _Media(),
+      audioPlaybackService: _Audio(),
+      sessionChangeBus: bus,
+      clipboardService: _Clipboard(),
+      chatSettingsRepository: _Settings(),
+      aiStreamChangeBus: AiStreamChangeBus(),
+      signalRGateway: _Gateway(),
+      ownerId: 1,
+      sessionUnitId: 'unit',
+      initialTitle: 'cached',
+    );
+    addTearDown(controller.dispose);
+    await controller.initialize();
+    expect(controller.messages, hasLength(30));
+    expect(
+      controller.messages.map((message) => message.serverId).toSet(),
+      Set<int>.from(List.generate(30, (index) => index + 6)),
+    );
+  });
+  test(
     'cached chat entry uses the change journal and a late latest response cannot restore a deleted bubble',
     () async {
       final database = UnifiedDatabase(
@@ -182,6 +346,7 @@ void main() {
         sessionUnitId: 'unit',
       );
       await dao.upsertAll([original]);
+      await dao.recordCoverageSegment(1, 'unit', min: 5, max: 5);
       final bus = SessionChangeBus();
       addTearDown(bus.dispose);
       final client = _Client()..latestStarted = Completer<void>();

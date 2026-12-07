@@ -342,13 +342,23 @@ class MessageDao {
     bool earliest = false,
   }) async {
     final fetchLimit = (limit * 3).clamp(limit, 180);
-    final raw = await readPage(
-      ownerId: ownerId,
-      sessionUnitId: sessionUnitId,
-      limit: fetchLimit,
-    );
+    final pages = await Future.wait([
+      readPage(ownerId: ownerId, sessionUnitId: sessionUnitId, limit: fetchLimit),
+      readPage(
+        ownerId: ownerId,
+        sessionUnitId: sessionUnitId,
+        beforeScore: maxCertifiedServerId * 1000000 + 1,
+        limit: fetchLimit,
+      ),
+    ]);
+    final raw = <ChatMessage>[
+      ...pages.first.where((message) => message.serverId == null),
+      ...pages.last,
+    ];
+    final seen = <String>{};
     final result = <ChatMessage>[];
     for (final msg in raw) {
+      if (!seen.add(msg.localId)) continue;
       final sid = msg.serverId;
       if (sid == null) {
         result.add(msg);

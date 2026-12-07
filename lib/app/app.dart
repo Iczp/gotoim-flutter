@@ -45,7 +45,11 @@ class _GotoImAppState extends ConsumerState<GotoImApp>
       FlutterNativeSplash.remove();
     });
     unawaited(ref.read(messageAlertSettingsProvider).initialize());
-    ref.read(realtimeSyncCoordinatorProvider).start();
+    ref.listenManual<RealtimeSyncCoordinator>(
+      realtimeSyncCoordinatorProvider,
+      (_, coordinator) => coordinator.start(),
+      fireImmediately: true,
+    );
     ref.read(presenceHeartbeatCoordinatorProvider).start();
     ref.read(friendPresenceStoreProvider).start();
     ref.read(networkConnectivityCoordinatorProvider).start();

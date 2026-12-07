@@ -455,7 +455,7 @@ void main() {
     repo.dispose();
   });
 
-  test('first-paint loadInitialLocal anchors to B_head so unverified SignalR push (#701) never truncates S_head', () async {
+  test('first-paint loadInitialLocal preserves S_head beyond 90 unverified SignalR pushes', () async {
     final repo = MessageRepository(
       api: MessageApi(_StubApiClient(onGet: (_, _) async => {'items': <dynamic>[]})),
       dao: dao,
@@ -463,8 +463,8 @@ void main() {
 
     await dao.upsertAll([for (var i = 671; i <= 700; i++) _localMessage(i)]);
     await dao.recordCoverageSegment(ownerId, unitId, min: 671, max: 700);
-    // Unverified SignalR push #701 above B_head=700 without coverage segment
-    await dao.upsertAll([_localMessage(701)]);
+    // More unverified pushes than the old 90-row scan must not hide S_head.
+    await dao.upsertAll([for (var i = 701; i <= 820; i++) _localMessage(i)]);
 
     final firstPaint = await repo.loadInitialLocal(
       ownerId: ownerId,

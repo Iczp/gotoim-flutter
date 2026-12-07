@@ -1127,6 +1127,16 @@ class MessageRepository {
     });
   }
 
+  void scheduleMessageGapRecovery({
+    required int ownerId,
+    required String sessionUnitId,
+    required int minMessageId,
+    int limit = 30,
+  }) {
+    if (minMessageId <= 0) return;
+    _scheduleLatest(ownerId, sessionUnitId, minMessageId, limit, 10);
+  }
+
   Future<List<ChatMessage>> _loadLatest({
     required int ownerId,
     required String sessionUnitId,
@@ -1216,6 +1226,14 @@ class MessageRepository {
     // Never jump forwardWatermark based on recent snapshot when minMessageId > 0!
     if (forwardWatermark > minMessageId) {
       _checkActive();
+      if (minMessageId > 0) {
+        await _dao.recordCoverageSegment(
+          ownerId,
+          sessionUnitId,
+          min: minMessageId,
+          max: forwardWatermark,
+        );
+      }
       await _dao.writeMessageWatermark(
         ownerId,
         sessionUnitId,
@@ -2029,6 +2047,12 @@ class MessageRepository {
         max: maxProbe,
       );
       await _dao.writeMessageWatermark(ownerId, sessionUnitId, maxProbe);
+      scheduleMessageGapRecovery(
+        ownerId: ownerId,
+        sessionUnitId: sessionUnitId,
+        minMessageId: maxProbe,
+        limit: pageSize,
+      );
       return MessageLatestSyncResult(
         mode: MessageLatestSyncMode.appended,
         items: validProbe,

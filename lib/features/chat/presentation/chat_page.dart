@@ -425,6 +425,8 @@ class _ChatPageState extends ConsumerState<ChatPage>
                 controller.newMessageCount > 0
                     ? FloatingActionButton.extended(
                       onPressed: () async {
+                        await controller.jumpToLatest();
+                        if (!mounted) return;
                         if (_scrollController.hasClients) {
                           await _scrollController.animateTo(
                             0,
@@ -432,10 +434,13 @@ class _ChatPageState extends ConsumerState<ChatPage>
                             curve: Curves.easeOut,
                           );
                         }
-                        controller.clearNewMessageCount();
                       },
                       icon: const Icon(Icons.arrow_downward),
-                      label: Text('${controller.newMessageCount} 条新消息'),
+                      label: Text(
+                        controller.hasUncountedNewMessages
+                            ? '有新消息'
+                            : '${controller.newMessageCount} 条新消息',
+                      ),
                     )
                     // Keep the Scaffold FAB slot stable while the count changes.
                     // Replacing a FAB with null during a pointer packet can leave
