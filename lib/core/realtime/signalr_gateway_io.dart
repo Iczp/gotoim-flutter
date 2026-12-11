@@ -36,7 +36,7 @@ class SignalRNetcoreGateway implements SignalRGateway {
     FutureOr<void> Function()? onSessionInvalidated,
     @visibleForTesting
     HubConnection Function(Future<String> Function() accessTokenFactory)?
-        hubConnectionFactory,
+    hubConnectionFactory,
   }) : _environment = environment,
        _readAccessToken = readAccessToken,
        _deviceContext = deviceContext,
@@ -52,7 +52,7 @@ class SignalRNetcoreGateway implements SignalRGateway {
   final Future<String?> Function()? _refreshToken;
   final FutureOr<void> Function()? _onSessionInvalidated;
   final HubConnection Function(Future<String> Function() accessTokenFactory)?
-      _hubConnectionFactory;
+  _hubConnectionFactory;
 
   HubConnection? _connection;
   final StreamController<SignalRAppEvent> _events =
@@ -64,6 +64,21 @@ class SignalRNetcoreGateway implements SignalRGateway {
   String? _lastAttemptedAccessToken;
   bool _skipNextFactoryProactiveRefresh = false;
   Future<void>? _connectInFlight;
+  Timer? _retryTimer;
+  bool _connectionRequested = false;
+  int _connectionGeneration = 0;
+
+  @visibleForTesting
+  Duration retryInterval = const Duration(seconds: 30);
+
+  void _scheduleRetry() {
+    if (!_connectionRequested || _retryTimer != null) return;
+    _retryTimer = Timer(retryInterval, () {
+      _retryTimer = null;
+      if (!_connectionRequested) return;
+      unawaited(connect().catchError((Object _) {}));
+    });
+  }
 
   Future<String> _provideAccessToken() async {
     final skipProactive = _skipNextFactoryProactiveRefresh;
@@ -116,22 +131,21 @@ class SignalRNetcoreGateway implements SignalRGateway {
   }
 
   void _initConnection() {
-    final conn =
-        _hubConnectionFactory != null
-            ? _hubConnectionFactory(_provideAccessToken)
-            : HubConnectionBuilder()
-                .withUrl(
-                  _withDeviceQuery(_environment.signalRHubUrl, _deviceContext),
-                  options: HttpConnectionOptions(
-                    skipNegotiation: _environment.signalRSkipNegotiation,
-                    transport: HttpTransportType.WebSockets,
-                    accessTokenFactory: _provideAccessToken,
-                  ),
-                )
-                .withAutomaticReconnect(
-                  retryDelays: _environment.signalRReconnectDelays,
-                )
-                .build();
+    final conn = _hubConnectionFactory != null
+        ? _hubConnectionFactory(_provideAccessToken)
+        : HubConnectionBuilder()
+              .withUrl(
+                _withDeviceQuery(_environment.signalRHubUrl, _deviceContext),
+                options: HttpConnectionOptions(
+                  skipNegotiation: _environment.signalRSkipNegotiation,
+                  transport: HttpTransportType.WebSockets,
+                  accessTokenFactory: _provideAccessToken,
+                ),
+              )
+              .withAutomaticReconnect(
+                retryDelays: _environment.signalRReconnectDelays,
+              )
+              .build();
 
     conn.keepAliveIntervalInMilliseconds = 5000;
     conn.serverTimeoutInMilliseconds = 15000;
@@ -166,6 +180,8 @@ class SignalRNetcoreGateway implements SignalRGateway {
       ),
     );
     conn.onclose(({error}) async {
+      if (!identical(_connection, conn) || !_connectionRequested) return;
+      final generation = _connectionGeneration;
       _emitConnection(SignalRConnectionState.disconnected, error: error);
       if (_isUnauthorizedError(error) && _refreshToken != null) {
         AppLogger.instance.info(
@@ -176,10 +192,15 @@ class SignalRNetcoreGateway implements SignalRGateway {
         final newToken = await _refreshTokenAfterUnauthorized(
           failedToken: _lastAttemptedAccessToken,
         );
+        if (!_connectionRequested || generation != _connectionGeneration) {
+          return;
+        }
         if (newToken != null && newToken.isNotEmpty) {
-          unawaited(restart(fast: true));
+          unawaited(restart(fast: true).catchError((Object _) {}));
+          return;
         }
       }
+      _scheduleRetry();
     });
 
     _connection = conn;
@@ -227,9 +248,18 @@ class SignalRNetcoreGateway implements SignalRGateway {
 
   @override
   Future<void> connect() {
+    _connectionRequested = true;
+    _retryTimer?.cancel();
+    _retryTimer = null;
     final inFlight = _connectInFlight;
     if (inFlight != null) return inFlight;
-    final future = _connectInternal();
+    final future = _connectInternal().catchError((
+      Object error,
+      StackTrace stack,
+    ) {
+      _scheduleRetry();
+      Error.throwWithStackTrace(error, stack);
+    });
     _connectInFlight = future;
     return future.whenComplete(() {
       if (identical(_connectInFlight, future)) {
@@ -329,6 +359,7 @@ class SignalRNetcoreGateway implements SignalRGateway {
 
   Future<void> _connectInternal({bool isRetryAfter401 = false}) async {
     final conn = _connection;
+    final generation = _connectionGeneration;
     if (conn == null) return;
     if (connectionState == SignalRConnectionState.connected ||
         connectionState == SignalRConnectionState.connecting ||
@@ -346,6 +377,7 @@ class SignalRNetcoreGateway implements SignalRGateway {
       _emitConnection(SignalRConnectionState.disconnected, error: error);
       rethrow;
     }
+    if (!_connectionRequested || generation != _connectionGeneration) return;
     if (validToken == null || validToken.isEmpty) {
       _emitConnection(
         SignalRConnectionState.disconnected,
@@ -368,6 +400,10 @@ class SignalRNetcoreGateway implements SignalRGateway {
       } finally {
         _skipNextFactoryProactiveRefresh = false;
       }
+      if (!_connectionRequested || generation != _connectionGeneration) {
+        await conn.stop();
+        return;
+      }
       _lastError = null;
       _lastErrorDescription = null;
       _emitConnection(SignalRConnectionState.connected);
@@ -377,6 +413,12 @@ class SignalRNetcoreGateway implements SignalRGateway {
         event: 'connected',
       );
     } catch (error) {
+      if (error is TimeoutException) {
+        try {
+          await conn.stop().timeout(const Duration(seconds: 2));
+        } catch (_) {}
+      }
+      if (!_connectionRequested || generation != _connectionGeneration) return;
       AppLogger.instance.error(
         'SignalR connection failed',
         category: 'signalr',
@@ -416,6 +458,10 @@ class SignalRNetcoreGateway implements SignalRGateway {
 
   @override
   Future<void> disconnect() async {
+    _connectionRequested = false;
+    _connectionGeneration++;
+    _retryTimer?.cancel();
+    _retryTimer = null;
     final conn = _connection;
     if (conn != null) {
       try {
@@ -443,6 +489,10 @@ class SignalRNetcoreGateway implements SignalRGateway {
   @override
   Future<void> restart({bool fast = true}) async {
     if (_isConnectingOrRestarting) return;
+    _connectionRequested = true;
+    _connectionGeneration++;
+    _retryTimer?.cancel();
+    _retryTimer = null;
     _isConnectingOrRestarting = true;
     AppLogger.instance.info(
       'SignalR restarting (fast: $fast)',
@@ -465,8 +515,15 @@ class SignalRNetcoreGateway implements SignalRGateway {
           );
         } catch (_) {}
       }
+      final pending = _connectInFlight;
+      if (pending != null) {
+        try {
+          await pending;
+        } catch (_) {}
+      }
+      if (!_connectionRequested) return;
       _initConnection();
-      await _connectInternal();
+      await connect();
     } finally {
       _isConnectingOrRestarting = false;
     }
@@ -497,8 +554,9 @@ class SignalRNetcoreGateway implements SignalRGateway {
   }
 
   void _onReceivedMessage(List<Object?>? arguments) {
-    final value =
-        arguments == null || arguments.isEmpty ? null : arguments.first;
+    final value = arguments == null || arguments.isEmpty
+        ? null
+        : arguments.first;
     final envelope = _asMap(value);
     final commandValue = envelope?['command']?.toString();
     final now = DateTime.now();
@@ -515,8 +573,9 @@ class SignalRNetcoreGateway implements SignalRGateway {
         'command': commandValue,
       },
     );
-    final command =
-        commandValue == null ? null : SignalRCommand.fromValue(commandValue);
+    final command = commandValue == null
+        ? null
+        : SignalRCommand.fromValue(commandValue);
     if (envelope == null || command == null) {
       _events.add(
         SignalRUnknownCommandEvent(
@@ -530,8 +589,9 @@ class SignalRNetcoreGateway implements SignalRGateway {
     if (command == SignalRCommand.sessionTyping) {
       final payload = _asMap(envelope['payload']) ?? envelope;
       final sessionId = (payload['sessionId'] ?? '').toString().trim();
-      final senderSessionUnitId =
-          (payload['senderSessionUnitId'] ?? '').toString().trim();
+      final senderSessionUnitId = (payload['senderSessionUnitId'] ?? '')
+          .toString()
+          .trim();
       final senderName = (payload['senderName'] ?? '').toString().trim();
       final isTyping = payload['isTyping'] == true;
       final action = (payload['action'] ?? 'typing').toString().trim();
@@ -544,8 +604,9 @@ class SignalRNetcoreGateway implements SignalRGateway {
           senderName: senderName.isEmpty ? '对方' : senderName,
           isTyping: isTyping,
           action: action.isEmpty ? 'typing' : action,
-          actionText:
-              (actionText == null || actionText.isEmpty) ? null : actionText,
+          actionText: (actionText == null || actionText.isEmpty)
+              ? null
+              : actionText,
           receivedAt: now,
           envelope: envelope,
         ),
@@ -562,14 +623,13 @@ class SignalRNetcoreGateway implements SignalRGateway {
   }
 
   void _onDirectCommand(String command, List<Object?>? arguments) {
-    final value =
-        arguments == null || arguments.isEmpty ? null : arguments.first;
+    final value = arguments == null || arguments.isEmpty
+        ? null
+        : arguments.first;
     final map = _asMap(value) ?? <String, dynamic>{};
     final now = DateTime.now();
     _lastReceivedAt = now;
-    debugPrint(
-      '[SignalR] DirectCommand command=$command args=$arguments',
-    );
+    debugPrint('[SignalR] DirectCommand command=$command args=$arguments');
     AppLogger.instance.info(
       'SignalR DirectCommand',
       category: 'signalr',

@@ -9,10 +9,65 @@ import 'package:gotoim_flutter/core/realtime/signalr_gateway_io.dart';
 import 'package:signalr_netcore/signalr_client.dart';
 
 void main() {
+  test('retries failed initial connection until server returns', () async {
+    var attempts = 0;
+    final gateway = SignalRNetcoreGateway(
+      environment: AppEnvironment.defaultEnvironment,
+      readAccessToken: () async =>
+          _jwt(DateTime.now().add(const Duration(hours: 1))),
+      deviceContext: _deviceContext,
+      hubConnectionFactory: (_) => _FakeHubConnection(
+        onStart: () async {
+          attempts++;
+          if (attempts < 3) throw StateError('server unavailable');
+        },
+      ),
+    )..retryInterval = const Duration(milliseconds: 10);
+    addTearDown(gateway.dispose);
+    await expectLater(gateway.connect(), throwsStateError);
+    await Future<void>.delayed(const Duration(milliseconds: 100));
+    expect(attempts, 3);
+    expect(gateway.connectionState, SignalRConnectionState.connected);
+  });
+
+  test('retries after reconnect exhaustion and stops on disconnect', () async {
+    var attempts = 0;
+    var available = true;
+    late _FakeHubConnection connection;
+    final gateway = SignalRNetcoreGateway(
+      environment: AppEnvironment.defaultEnvironment,
+      readAccessToken: () async =>
+          _jwt(DateTime.now().add(const Duration(hours: 1))),
+      deviceContext: _deviceContext,
+      hubConnectionFactory: (_) => connection = _FakeHubConnection(
+        onStart: () async {
+          attempts++;
+          if (!available) throw StateError('server unavailable');
+        },
+      ),
+    )..retryInterval = const Duration(milliseconds: 10);
+    addTearDown(gateway.dispose);
+    await gateway.connect();
+    available = false;
+    connection.triggerClose(Exception('retries exhausted'));
+    await Future<void>.delayed(const Duration(milliseconds: 50));
+    expect(attempts, greaterThan(1));
+    available = true;
+    await Future<void>.delayed(const Duration(milliseconds: 50));
+    expect(gateway.connectionState, SignalRConnectionState.connected);
+    connection.triggerClose(Exception('offline'));
+    await gateway.disconnect();
+    final stoppedAt = attempts;
+    await Future<void>.delayed(const Duration(milliseconds: 50));
+    expect(attempts, stoppedAt);
+  });
+
   test(
     'expired JWT with transient refresh failure aborts before start without duplicate refresh or session invalidation',
     () async {
-      final storedToken = _jwt(DateTime.now().subtract(const Duration(minutes: 2)));
+      final storedToken = _jwt(
+        DateTime.now().subtract(const Duration(minutes: 2)),
+      );
       var refreshCalls = 0;
       var invalidations = 0;
       var startCalls = 0;
@@ -46,7 +101,9 @@ void main() {
   test(
     'near-expiry JWT with transient refresh failure connects once without duplicate refresh in accessTokenFactory',
     () async {
-      final nearExpiryToken = _jwt(DateTime.now().add(const Duration(minutes: 3)));
+      final nearExpiryToken = _jwt(
+        DateTime.now().add(const Duration(minutes: 3)),
+      );
       var refreshCalls = 0;
       var invalidations = 0;
       final tokensUsed = <String>[];
@@ -79,7 +136,9 @@ void main() {
   test(
     'definitive refresh rejection invalidates session once while session_signed_out does not',
     () async {
-      final expiredToken = _jwt(DateTime.now().subtract(const Duration(minutes: 1)));
+      final expiredToken = _jwt(
+        DateTime.now().subtract(const Duration(minutes: 1)),
+      );
       var invalidations = 0;
       var rejectionCode = 'invalid_grant';
 
@@ -154,8 +213,9 @@ void main() {
     '401 during connect reuses token already refreshed by another request without extra refresh',
     () async {
       final firstToken = _jwt(DateTime.now().add(const Duration(hours: 1)));
-      final externallyRefreshedToken =
-          _jwt(DateTime.now().add(const Duration(hours: 2)));
+      final externallyRefreshedToken = _jwt(
+        DateTime.now().add(const Duration(hours: 2)),
+      );
       var storedToken = firstToken;
       var refreshCalls = 0;
       var startAttempts = 0;
