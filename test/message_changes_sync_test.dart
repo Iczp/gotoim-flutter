@@ -858,6 +858,29 @@ void main() {
     },
   );
 
+  test('calibration preserves every ID across local scan pages', () async {
+    await dao.upsertAll([
+      for (var i = 1; i <= 2101; i++) message(i, unit: 'u1'),
+    ]);
+    final ids = <int>[];
+    client.respond = (path, body) async {
+      if (path.endsWith('/message-change/pull')) {
+        return v2Pull(epoch: 'e1', headChangeId: '10', nextCursor: '0', reset: true);
+      }
+      if (path.endsWith('/message/by-ids')) {
+        for (final request in body['requests'] as List) {
+          final page = (request['messageIds'] as List).map((id) => int.parse('$id')).toList();
+          expect(page.length, lessThanOrEqualTo(200));
+          ids.addAll(page);
+        }
+        return {'items': const []};
+      }
+      return {};
+    };
+    await repo.loadChanges(ownerId: 1);
+    expect(ids, List<int>.generate(2101, (i) => i + 1));
+  });
+
   test(
     'calibration saves checkpoint after each batch and resumes without repeating finished batches',
     () async {
@@ -956,14 +979,15 @@ void main() {
           events
               .where((e) => e.stage == MessageSyncStage.calibrating)
               .toList();
-      expect(calibrating, hasLength(3));
-      expect(calibrating[0].completedBatches, 0);
-      expect(calibrating[0].totalBatches, 2);
-      expect(calibrating[0].totalItems, 550);
-      expect(calibrating[1].completedBatches, 1);
-      expect(calibrating[1].processedItems, 400);
-      expect(calibrating[2].completedBatches, 2);
-      expect(calibrating[2].processedItems, 550);
+      expect(calibrating, hasLength(4));
+      expect(calibrating[0].totalBatches, isNull);
+      expect(calibrating[1].completedBatches, 0);
+      expect(calibrating[1].totalBatches, 2);
+      expect(calibrating[1].totalItems, 550);
+      expect(calibrating[2].completedBatches, 1);
+      expect(calibrating[2].processedItems, 400);
+      expect(calibrating[3].completedBatches, 2);
+      expect(calibrating[3].processedItems, 550);
       expect(events.last.stage, MessageSyncStage.idle);
     },
   );

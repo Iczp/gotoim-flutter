@@ -3,6 +3,8 @@ part of 'message_repository.dart';
 const String _globalV2CursorUnit = '__message_change_v2__';
 const String _calibrationCheckpointUnit = '__message_change_v2_calibrating__';
 const int _byIdsMaxPerScope = 200;
+// Read larger bounded local pages: each query also scans cached quote IDs.
+const int _localCalibrationScanPageSize = 2000;
 const int _byIdsMaxPerBatch = 500;
 
 typedef _CalibrationSlice = ({String sessionUnitId, List<int> messageIds});
@@ -94,11 +96,19 @@ extension MessageRepositorySync on MessageRepository {
     final slices = <_CalibrationSlice>[];
     var afterId = startAfterId;
     while (true) {
-      final ids = await _dao.syncIds(owner, unit, afterId, _byIdsMaxPerScope);
+      final ids = await _dao.syncIds(
+        owner,
+        unit,
+        afterId,
+        _localCalibrationScanPageSize,
+      );
       if (ids.isEmpty) break;
-      slices.add((sessionUnitId: unit, messageIds: ids));
+      for (var start = 0; start < ids.length; start += _byIdsMaxPerScope) {
+        final end = (start + _byIdsMaxPerScope).clamp(0, ids.length);
+        slices.add((sessionUnitId: unit, messageIds: ids.sublist(start, end)));
+      }
       afterId = ids.last;
-      if (ids.length < _byIdsMaxPerScope) break;
+      if (ids.length < _localCalibrationScanPageSize) break;
     }
     return slices;
   }
@@ -162,6 +172,13 @@ extension MessageRepositorySync on MessageRepository {
     required DateTime startedAt,
   }) async {
     if (headChangeId != '0') {
+      // The initial local scan may be long on a large database. Report the
+      // correct phase before collecting pages, not only after it completes.
+      _emitSyncProgress(MessageSyncProgress(
+        ownerId: owner,
+        stage: MessageSyncStage.calibrating,
+        startedAt: startedAt,
+      ));
       final rawCheckpoint = await _dao.syncCursor(
         owner,
         _calibrationCheckpointUnit,

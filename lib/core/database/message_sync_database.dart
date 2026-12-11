@@ -272,11 +272,11 @@ extension MessageSyncDatabase on UnifiedDatabase {
     await initialize();
     final rows = await _connection.runSelect(
       'SELECT messageId FROM ('
-      'SELECT serverId AS messageId FROM Messages WHERE ownerId = ? AND sessionUnitId = ? '
-      "UNION SELECT CAST(json_extract(raw, '\$.lastMessage.id') AS INTEGER) AS messageId FROM Friends WHERE ownerId = ? AND id = ? "
-      "UNION SELECT CAST(json_extract(raw, '\$.quoteMessage.id') AS INTEGER) AS messageId FROM Messages WHERE ownerId = ? AND sessionUnitId = ?"
-      ') WHERE messageId > ? ORDER BY messageId LIMIT ?',
-      [owner, unit, owner, unit, owner, unit, after, limit],
+      'SELECT serverId AS messageId FROM Messages WHERE ownerId = ? AND sessionUnitId = ? AND serverId > ? '
+      "UNION SELECT CAST(json_extract(raw, '\$.lastMessage.id') AS INTEGER) AS messageId FROM Friends WHERE ownerId = ? AND id = ? AND CAST(json_extract(raw, '\$.lastMessage.id') AS INTEGER) > ? "
+      "UNION SELECT CAST(json_extract(raw, '\$.quoteMessage.id') AS INTEGER) AS messageId FROM Messages WHERE ownerId = ? AND sessionUnitId = ? AND CAST(json_extract(raw, '\$.quoteMessage.id') AS INTEGER) > ?"
+      ') ORDER BY messageId LIMIT ?',
+      [owner, unit, after, owner, unit, after, owner, unit, after, limit],
     );
     return rows.map((row) => (row['messageId'] as num).toInt()).toList();
   }
