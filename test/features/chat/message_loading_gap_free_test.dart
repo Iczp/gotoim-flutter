@@ -66,6 +66,61 @@ void main() {
     await db.close();
   });
 
+  test(
+    'reconnect fills disjoint probe and history without scrolling',
+    () async {
+      await dao.upsertAll([_localMessage(100)]);
+      await dao.recordCoverageSegment(ownerId, unitId, min: 1, max: 100);
+      final repo = MessageRepository(
+        api: MessageApi(
+          _StubApiClient(
+            onGet: (path, query) async {
+              if (path.endsWith('/history')) {
+                return {
+                  'items': [for (var i = 200; i >= 171; i--) _rawMessage(i)],
+                  'extra': {'hasMore': true},
+                };
+              }
+              final min = (query!['minMessageId'] as num).toInt();
+              return {
+                'items': [
+                  for (var i = min + 1; i <= 200 && i <= min + 30; i++)
+                    _rawMessage(i),
+                ],
+                'extra': {'hasMore': min + 30 < 200},
+              };
+            },
+          ),
+        ),
+        dao: dao,
+      );
+      addTearDown(repo.dispose);
+      final result = await repo.syncLatestOnEnter(
+        ownerId: ownerId,
+        sessionUnitId: unitId,
+      );
+      expect(result.mode, MessageLatestSyncMode.replaced);
+      for (var i = 0; i < 100; i++) {
+        if (await dao.hasCoverageRange(ownerId, unitId, minId: 100, maxId: 200)) {
+          break;
+        }
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+      }
+      expect(
+        await dao.hasCoverageRange(ownerId, unitId, minId: 100, maxId: 200),
+        isTrue,
+      );
+      for (var id = 100; id <= 200; id++) {
+        final row = await dao.findByServerId(
+          ownerId: ownerId,
+          sessionUnitId: unitId,
+          serverId: id,
+        );
+        expect(row?.serverId, id, reason: 'Missing persisted message $id');
+      }
+    },
+  );
+
   test('cold session: resolveLatestMinMessageId is null and uses history(30) instead of latest(0)', () async {
     var latestCalls = 0;
     var historyCalls = 0;

@@ -160,6 +160,7 @@ class MessageRepository {
   final Map<String, Future<void>> _changeSyncInFlight = {};
   final Map<String, Future<List<ChatMessage>>> _latestInFlight = {};
   final Map<String, Future<MessageLatestSyncResult>> _syncLatestInFlight = {};
+  final Set<String> _recoveringGaps = {};
   final Map<String, Timer> _latestRetries = {};
   final Map<String, Timer> _postSendCatchUpTimers = {};
   final StreamController<MessageSyncProgress> _syncProgressController =
@@ -1915,6 +1916,19 @@ class MessageRepository {
       sessionUnitId: sessionUnitId,
       pageSize: pageSize,
     );
+    unawaited(
+      future.then<void>((_) {
+        if (!_disposed && _recoveringGaps.add(key)) {
+          unawaited(
+            _bridgeLatestGap(
+              ownerId,
+              sessionUnitId,
+              pageSize,
+            ).whenComplete(() => _recoveringGaps.remove(key)),
+          );
+        }
+      }, onError: (Object _) {}),
+    );
     _syncLatestInFlight[key] = future;
     future.whenComplete(() {
       if (identical(_syncLatestInFlight[key], future)) {
@@ -1922,6 +1936,50 @@ class MessageRepository {
       }
     });
     return future;
+  }
+
+  // Reconnect can leave two confirmed ranges: the forward probe and the
+  // recent snapshot. Resume at the lower range even after an app restart.
+  Future<void> _bridgeLatestGap(int owner, String unit, int pageSize) async {
+    try {
+      final segments = await _dao.readCoverageSegments(owner, unit);
+      if (segments.length < 2 || _disposed) return;
+      segments.sort((a, b) => b.max.compareTo(a.max));
+      final target = segments.first.min;
+      var cursor = segments[1].max;
+      // Keep first paint independent. Persist one confirmed page at a time;
+      // another reconnect can resume a large or interrupted gap.
+      for (var i = 0; i < 10 && cursor > 0 && cursor < target; i++) {
+        _checkActive();
+        final page = await _api.latest(
+          ownerId: owner,
+          sessionUnitId: unit,
+          minMessageId: cursor,
+          limit: pageSize,
+        );
+        _checkActive();
+        final items = page.items
+            .where((m) => (m.serverId ?? 0) > cursor)
+            .toList();
+        if (items.isEmpty) return;
+        final ids = items.map((m) => m.serverId!).toList();
+        final next = ids.reduce((a, b) => a > b ? a : b);
+        await _dao.upsertAll(items);
+        await _piggybackSenders(owner, unit, items);
+        await _dao.recordCoverageSegment(owner, unit, min: cursor, max: next);
+        _sessionChangeBus?.publish(
+          ownerId: owner,
+          sessionUnitId: unit,
+          messageIds: ids,
+        );
+        cursor = next;
+        if (page.hasMore == false) return;
+      }
+    } catch (error) {
+      if (!_disposed) {
+        debugPrint('[MessageSync] gap recovery deferred: ${error.runtimeType}');
+      }
+    }
   }
 
   Future<MessageLatestSyncResult> _syncLatestOnEnterImpl({
