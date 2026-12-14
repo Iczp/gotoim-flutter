@@ -28,7 +28,8 @@ class _SeqTestApiClient implements ApiClient {
             'content': {'text': 'm1'},
           },
           {
-            'id': 9007199254740993,
+            'id': 9007199254740992,
+            'idText': '9007199254740993',
             'sessionId': '00000000-0000-0000-0000-000000000001',
             'sessionSeq': 12,
             'sessionUnitId': 'unit',

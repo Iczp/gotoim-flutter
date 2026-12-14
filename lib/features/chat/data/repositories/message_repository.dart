@@ -120,7 +120,7 @@ class MessageRepository {
         quoteMessageId: _asInt(message.raw['quoteMessageId']),
       );
       _checkActive();
-      final id = _asInt(response['id']);
+      final id = _asInt(response['idText'] ?? response['id']);
       if (id == null) throw StateError('服务器未返回消息标识');
       // Local upsert preserves missing fields; explicitly clear the frozen data.
       final raw = <String, dynamic>{...local.raw, ...response,
@@ -416,7 +416,7 @@ class MessageRepository {
         text: message.text,
         quoteMessageId: _asInt(message.raw['quoteMessageId']),
       );
-      final serverId = _asInt(response['id']);
+      final serverId = _asInt(response['idText'] ?? response['id']);
       result = result.copyWith(
         serverId: serverId,
         score: serverId == null ? result.score : messageScoreFromServerId(serverId),
@@ -587,7 +587,7 @@ class MessageRepository {
             'description': description,
           if (image != null && image.isNotEmpty) 'image': image,
         },
-        if (quoteMessageId != null) 'quoteMessageId': quoteMessageId,
+        'quoteMessageId': ?quoteMessageId,
         if (remindList != null && remindList.isNotEmpty)
           'remindList': remindList,
       },
@@ -613,7 +613,7 @@ class MessageRepository {
         quoteMessageId: quoteMessageId,
         remindList: remindList,
       );
-      final serverId = asInt(response['id']);
+      final serverId = asInt(response['idText'] ?? response['id']);
       result = result.copyWith(
         serverId: serverId,
         score: serverId == null ? result.score : messageScoreFromServerId(serverId),
@@ -929,7 +929,7 @@ class MessageRepository {
     final chronologicalBefore = validBefore.reversed.toList();
     final combined = <ChatMessage>[
       ...chronologicalBefore,
-      if (anchor != null) anchor,
+      ?anchor,
       ...validAfter,
     ];
 
@@ -1601,7 +1601,7 @@ class MessageRepository {
         clientUploadId: local.clientMessageId,
         clientMessageId: local.clientMessageId,
       );
-      final serverId = asInt(response['id']);
+      final serverId = asInt(response['idText'] ?? response['id']);
       result = local.copyWith(
         serverId: serverId,
         score: serverId == null ? local.score : messageScoreFromServerId(serverId),

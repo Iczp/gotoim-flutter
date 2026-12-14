@@ -112,6 +112,8 @@ List<SessionListItem> buildSessionListItems(
 }
 
 int _compareSessions(SessionSummary a, SessionSummary b) {
+  // Legacy rows can omit the pin offset before the local score repair runs.
+  if (a.isPinned != b.isPinned) return a.isPinned ? -1 : 1;
   final score = b.score.compareTo(a.score);
   if (score != 0) return score;
   final ticks = b.ticks.compareTo(a.ticks);

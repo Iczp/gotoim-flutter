@@ -75,14 +75,14 @@ class SessionSummary {
     // with the global list order: Score = Sorting * 1e13 + Ticks.
     if (rawScore != null && rawScore > 0) {
       final scoreTicks = rawScore - sorting * 10000000000000;
-      if (scoreTicks >= 0 && scoreTicks != ticks) {
+      // A legacy rank or an ID cannot replace a valid Unix millisecond date.
+      if (scoreTicks >= 1000000000000 && scoreTicks < 10000000000000) {
         ticks = scoreTicks;
       }
     }
-    final score =
-        (rawScore != null && rawScore > 0)
-            ? rawScore
-            : (sorting > 0 ? (sorting * 10000000000000 + ticks) : ticks);
+    final score = (rawScore != null && rawScore > 0)
+        ? rawScore
+        : (sorting > 0 ? (sorting * 10000000000000 + ticks) : ticks);
 
     final normalizedRaw = <String, dynamic>{
       ...json,
@@ -278,12 +278,14 @@ class SessionSummary {
       hasAuthoritativeTicks &&
       score == sorting * 10000000000000 + ticks;
 
-  int? get lastMessageId =>
-      asInt(
-        asMap(raw['lastMessage'] ?? raw['LastMessage'])['id'] ??
-            asMap(raw['lastMessage'] ?? raw['LastMessage'])['Id'],
-      ) ??
-      asInt(raw['lastMessageId'] ?? raw['LastMessageId']);
+  int? get lastMessageId {
+    final last = asMap(raw['lastMessage'] ?? raw['LastMessage']);
+    return asInt(last['idText'] ?? last['IdText']) ??
+        asInt(last['id'] ?? last['Id']) ??
+        asInt(raw['lastMessageIdText'] ?? raw['LastMessageIdText']) ??
+        asInt(raw['lastMessageId'] ?? raw['LastMessageId']);
+  }
+
   int? get readMessageId => asInt(raw['readMessageId'] ?? raw['ReadMessageId']);
   int? get peerReadMessageId =>
       asInt(raw['peerReadMessageId'] ?? raw['PeerReadMessageId']);

@@ -110,7 +110,10 @@ class ChatMessage {
     required int ownerId,
     required String sessionUnitId,
   }) {
-    final serverId = asInt(json['id']) ?? asInt(json['messageId']);
+    final serverId =
+        asInt(json['idText'] ?? json['messageIdText']) ??
+        asInt(json['id']) ??
+        asInt(json['messageId']);
     final rawClientMessageId = json['clientMessageId']?.toString().trim();
     final clientId =
         (rawClientMessageId == null ||
@@ -137,7 +140,10 @@ class ChatMessage {
       state: 'received',
       score: serverId == null ? 0 : messageScoreFromServerId(serverId),
       createdAt: asDate(json['creationTime']),
-      raw: Map<String, dynamic>.unmodifiable(json),
+      raw: Map<String, dynamic>.unmodifiable({
+        ...json,
+        if (serverId != null && json['idText'] != null) 'id': serverId,
+      }),
     );
   }
 

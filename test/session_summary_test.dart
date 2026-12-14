@@ -320,6 +320,18 @@ void main() {
     expect(merged.ticks, local.ticks);
   });
 
+  test('a Snowflake score cannot overwrite a valid session timestamp', () {
+    final summary = SessionSummary.fromJson({
+      'id': 'legacy',
+      'ownerId': 42,
+      'score': '258613456789012481',
+      'sorting': 0,
+      'ticks': 1789894167339,
+    });
+    expect(summary.ticks, 1789894167339);
+    expect(summary.hasConsistentAuthoritativeScoreTuple, isFalse);
+  });
+
   test('normalizes inconsistent list ticks from the global FriendScore', () {
     final summary = SessionSummary.fromJson(<String, dynamic>{
       'id': 'friend-1',
@@ -389,8 +401,9 @@ void main() {
     );
 
     final cached = await dao.readById('pinned-session');
-    final ticks =
-        DateTime.parse('2026-09-21T01:00:00Z').toLocal().millisecondsSinceEpoch;
+    final ticks = DateTime.parse(
+      '2026-09-21T01:00:00Z',
+    ).toLocal().millisecondsSinceEpoch;
     expect(cached?.ticks, ticks);
     expect(cached?.score, 9 * 10000000000000 + ticks);
     expect(cached?.isPinned, isTrue);

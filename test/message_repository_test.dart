@@ -78,6 +78,7 @@ void main() {
     });
     final client = _FakeApiClient();
     final repository = MessageRepository(api: MessageApi(client), dao: dao);
+    addTearDown(repository.dispose);
 
     final result = await repository.loadHistory(
       ownerId: 7,
@@ -100,6 +101,7 @@ void main() {
     ]);
     final client = _FakeApiClient();
     final repository = MessageRepository(api: MessageApi(client), dao: dao);
+    addTearDown(repository.dispose);
 
     final result = await repository.loadInitialLocal(
       ownerId: 7,
@@ -134,6 +136,7 @@ void main() {
         },
       });
       final repository = MessageRepository(api: MessageApi(client), dao: dao);
+      addTearDown(repository.dispose);
 
       final result = await repository.loadHistory(
         ownerId: 7,
@@ -175,6 +178,7 @@ void main() {
         },
       });
       final repository = MessageRepository(api: MessageApi(client), dao: dao);
+      addTearDown(repository.dispose);
 
       final first = await repository.loadHistory(
         ownerId: 7,
@@ -217,6 +221,7 @@ void main() {
         },
       });
       final repository = MessageRepository(api: MessageApi(client), dao: dao);
+      addTearDown(repository.dispose);
 
       final latest = await repository.loadLatest(
         ownerId: 7,
@@ -268,6 +273,7 @@ void main() {
               },
             };
       final repository = MessageRepository(api: MessageApi(client), dao: dao);
+      addTearDown(repository.dispose);
 
       final local = await repository.createLocalFile(
         ownerId: 7,
@@ -317,6 +323,7 @@ void main() {
             'content': <String, dynamic>{'url': '/voice/89.m4a'},
           };
     final repository = MessageRepository(api: MessageApi(client), dao: dao);
+    addTearDown(repository.dispose);
 
     final local = await repository.createLocalVoice(
       ownerId: 7,
@@ -485,6 +492,7 @@ void main() {
       });
       final client = _FakeApiClient();
       final repository = MessageRepository(api: MessageApi(client), dao: dao);
+      addTearDown(repository.dispose);
       for (var i = 0; i < 3; i++) {
         final page = await repository.loadHistory(
           ownerId: 7,
@@ -518,6 +526,7 @@ void main() {
         },
       });
       final repository = MessageRepository(api: MessageApi(client), dao: dao);
+      addTearDown(repository.dispose);
       expect(
         (await repository.loadHistory(
           ownerId: 7,
