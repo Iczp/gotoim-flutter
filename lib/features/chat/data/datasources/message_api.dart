@@ -140,6 +140,7 @@ class MessageApi {
     required String sessionUnitId,
     required int limit,
     int? maxMessageId,
+    int? beforeSeq,
   }) async {
     final json = await _client.get<Map<String, dynamic>>(
       '/api/chat/message/history',
@@ -149,6 +150,7 @@ class MessageApi {
         'sessionUnitId': sessionUnitId,
         'maxResultCount': limit,
         if (maxMessageId != null) 'maxMessageId': maxMessageId,
+        if (beforeSeq != null) 'beforeSeq': beforeSeq,
       },
     );
     return PagedResultDto<ChatMessage>.fromJson(
@@ -180,6 +182,8 @@ class MessageApi {
     required String sessionUnitId,
     required int limit,
     required int minMessageId,
+    int? afterSeq,
+    int? throughSeq,
   }) async {
     final json = await _client.get<Map<String, dynamic>>(
       '/api/chat/message/latest',
@@ -187,6 +191,8 @@ class MessageApi {
         'sessionUnitId': sessionUnitId,
         'maxResultCount': limit,
         'minMessageId': minMessageId,
+        if (afterSeq != null) 'afterSeq': afterSeq,
+        if (throughSeq != null) 'throughSeq': throughSeq,
         'authoritative': true,
         'compactSenders': true,
       },
