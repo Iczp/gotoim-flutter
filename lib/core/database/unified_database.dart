@@ -102,6 +102,11 @@ class UnifiedDatabase {
     await executor.runCustom(
       'CREATE INDEX IF NOT EXISTS idx_messages_client_id ON Messages (clientMessageId)',
     );
+    // 修复旧版本 *1_000_000 缩放导致 64 位雪花 ID score 溢出的本地缓存行。
+    await executor.runUpdate(
+      'UPDATE Messages SET score = serverId WHERE serverId IS NOT NULL AND serverId >= ? AND score != serverId',
+      const <Object?>[1000000000000],
+    );
 
     final current = details.versionBefore ?? 0;
     final stateColumns = await executor.runSelect(

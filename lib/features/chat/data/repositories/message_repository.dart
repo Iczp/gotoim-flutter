@@ -128,7 +128,7 @@ class MessageRepository {
       local = local.copyWith(
         serverId: id,
         state: 'sent',
-        score: id * 1000000,
+        score: messageScoreFromServerId(id),
         raw: raw,
       );
     } catch (_) {
@@ -419,7 +419,7 @@ class MessageRepository {
       final serverId = _asInt(response['id']);
       result = result.copyWith(
         serverId: serverId,
-        score: serverId == null ? result.score : serverId * 1000000,
+        score: serverId == null ? result.score : messageScoreFromServerId(serverId),
         state: 'sent',
         raw: <String, dynamic>{...result.raw, ...response},
       );
@@ -616,7 +616,7 @@ class MessageRepository {
       final serverId = asInt(response['id']);
       result = result.copyWith(
         serverId: serverId,
-        score: serverId == null ? result.score : serverId * 1000000,
+        score: serverId == null ? result.score : messageScoreFromServerId(serverId),
         state: 'sent',
         raw: <String, dynamic>{...result.raw, ...response},
       );
@@ -738,7 +738,7 @@ class MessageRepository {
     final lowest = serverItems.isEmpty ? 0 : serverItems.last.serverId!;
     final highest =
         beforeScore != null
-            ? beforeScore ~/ 1000000
+            ? serverIdFromMessageScore(beforeScore)
             : (serverItems.isEmpty ? 0 : serverItems.first.serverId!);
 
     var isLocalCovered = false;
@@ -790,7 +790,7 @@ class MessageRepository {
     }
 
     // Query from the requested boundary, never from the oldest isolated cache row.
-    final maxMessageId = beforeScore == null ? null : beforeScore ~/ 1000000;
+    final maxMessageId = beforeScore == null ? null : serverIdFromMessageScore(beforeScore);
     try {
       final remote = await _api.history(
         ownerId: ownerId,
@@ -1331,7 +1331,7 @@ class MessageRepository {
               : int.tryParse('${response['id']}');
       local = local.copyWith(
         serverId: serverId,
-        score: serverId == null ? local.score : serverId * 1000000,
+        score: serverId == null ? local.score : messageScoreFromServerId(serverId),
         state: 'sent',
         raw: <String, dynamic>{
           ...local.raw,
@@ -1604,7 +1604,7 @@ class MessageRepository {
       final serverId = asInt(response['id']);
       result = local.copyWith(
         serverId: serverId,
-        score: serverId == null ? local.score : serverId * 1000000,
+        score: serverId == null ? local.score : messageScoreFromServerId(serverId),
         state: 'sent',
         raw: <String, dynamic>{
           ...response,
@@ -1752,7 +1752,7 @@ class MessageRepository {
               : int.tryParse('${response['id']}');
       result = local.copyWith(
         serverId: serverId,
-        score: serverId == null ? local.score : serverId * 1000000,
+        score: serverId == null ? local.score : messageScoreFromServerId(serverId),
         state: 'sent',
         raw: <String, dynamic>{
           ...response,
@@ -1835,7 +1835,7 @@ class MessageRepository {
       };
       result = local.copyWith(
         serverId: serverId,
-        score: serverId == null ? local.score : serverId * 1000000,
+        score: serverId == null ? local.score : messageScoreFromServerId(serverId),
         state: 'sent',
         raw: mergedRaw,
       );

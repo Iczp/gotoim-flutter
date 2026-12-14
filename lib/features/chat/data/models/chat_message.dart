@@ -79,6 +79,17 @@ Map<String, dynamic> hydrateByIdsCompactSenders(Map<String, dynamic> response) {
   };
 }
 
+/// 区分旧自增消息 ID（< 1e12）与 64 位雪花消息 ID（>= 1e12）的阈值。
+/// 旧自增 ID 放大 1_000_000 作为本地 score（最大约 1e14 << 1e15），保留中间未发送消息插槽；
+/// 雪花 ID（实际 >= 1e15，如 2.58e17）本身已严格大于放大后的旧 ID，若再乘 1_000_000 会溢出有符号 64 位整数导致排序错乱。
+const int kSnowflakeMessageIdThreshold = 1000000000000;
+
+int messageScoreFromServerId(int serverId) =>
+    serverId >= kSnowflakeMessageIdThreshold ? serverId : serverId * 1000000;
+
+int serverIdFromMessageScore(int score) =>
+    score >= kSnowflakeMessageIdThreshold * 1000 ? score : score ~/ 1000000;
+
 class ChatMessage {
   const ChatMessage({
     required this.localId,
@@ -124,7 +135,7 @@ class ChatMessage {
           sender['id']?.toString() ?? json['senderSessionUnitId']?.toString(),
       messageType: asInt(json['messageType']) ?? 0,
       state: 'received',
-      score: (serverId ?? 0) * 1000000,
+      score: serverId == null ? 0 : messageScoreFromServerId(serverId),
       createdAt: asDate(json['creationTime']),
       raw: Map<String, dynamic>.unmodifiable(json),
     );

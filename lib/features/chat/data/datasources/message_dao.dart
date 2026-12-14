@@ -347,7 +347,7 @@ class MessageDao {
       readPage(
         ownerId: ownerId,
         sessionUnitId: sessionUnitId,
-        beforeScore: maxCertifiedServerId * 1000000 + 1,
+        beforeScore: messageScoreFromServerId(maxCertifiedServerId) + 1,
         limit: fetchLimit,
       ),
     ]);
