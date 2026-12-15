@@ -53,10 +53,12 @@ class RealtimeSyncCoordinator {
   Timer? _syncTimer;
   final Set<int> _pendingOwnerIds = <int>{};
   final Set<int> _pendingMessageOwnerIds = <int>{};
+  final Set<int> _pendingDisposalOwnerIds = <int>{};
   final Map<int, Future<void>> _syncInFlightByOwner = <int, Future<void>>{};
   final Map<String, Future<void>> _unitSyncInFlight = <String, Future<void>>{};
   final Set<int> _ownerResyncRequested = {};
   final Set<int> _ownerMessageResyncRequested = {};
+  final Set<int> _ownerDisposalResyncRequested = {};
   bool _disposed = false;
   bool _kicked = false;
 
@@ -65,21 +67,23 @@ class RealtimeSyncCoordinator {
 
   void start() {
     _subscription ??= _gateway.events.listen(_onEvent);
-    _scheduleCurrentOwnerSync();
+    _scheduleCurrentOwnerSync(includeDisposals: true);
   }
 
   Future<void> syncCurrentOwner() async {
     if (!_canSync) return;
     final owner = await _sessionRepository.readCurrentOwnerId();
     if (!_canSync) return;
-    if (owner != null && owner > 0) await _syncOwner(owner, messageChanges: true);
+    if (owner != null && owner > 0) {
+      await _syncOwner(owner, messageChanges: true, includeDisposals: true);
+    }
   }
 
   void _onEvent(SignalRAppEvent event) {
     if (event is SignalRConnectionEvent &&
         event.state == SignalRConnectionState.connected) {
       _kicked = false;
-      _scheduleCurrentOwnerSync();
+      _scheduleCurrentOwnerSync(includeDisposals: true);
       return;
     }
     if (event is! SignalRCommandEvent) return;
@@ -360,10 +364,13 @@ class RealtimeSyncCoordinator {
     }
   }
 
-  Future<void> _scheduleTargetedSync(SignalRCommandEvent event) async {
+  Future<void> _scheduleTargetedSync(
+    SignalRCommandEvent event, {
+    bool includeDisposals = false,
+  }) async {
     final directOwnerId = _extractOwnerId(event.payload);
     if (directOwnerId != null && directOwnerId > 0) {
-      _scheduleOwnerSync(directOwnerId);
+      _scheduleOwnerSync(directOwnerId, includeDisposals: includeDisposals);
       return;
     }
     final sessionUnitId = _extractSessionUnitId(event.payload);
@@ -372,11 +379,14 @@ class RealtimeSyncCoordinator {
         sessionUnitId,
       );
       if (friend != null && friend.ownerId != null && friend.ownerId! > 0) {
-        _scheduleOwnerSync(friend.ownerId!);
+        _scheduleOwnerSync(friend.ownerId!, includeDisposals: includeDisposals);
         return;
       }
     }
-    _scheduleCurrentOwnerSync(messageChanges: false);
+    _scheduleCurrentOwnerSync(
+      messageChanges: false,
+      includeDisposals: includeDisposals,
+    );
   }
 
   Future<void> _syncChangedSessionUnit(SignalRCommandEvent event) async {
@@ -403,7 +413,7 @@ class RealtimeSyncCoordinator {
     // a second `/friend/{id}` request; the owner-wide incremental sync keeps
     // any additional session fields current.
     if (_activeChatRegistry.isForegroundSession(sessionUnitId)) {
-      _scheduleOwnerSync(ownerId);
+      _scheduleOwnerSync(ownerId, includeDisposals: true);
       return;
     }
 
@@ -533,52 +543,81 @@ class RealtimeSyncCoordinator {
     return null;
   }
 
-  void _scheduleCurrentOwnerSync({bool messageChanges = true}) {
+  void _scheduleCurrentOwnerSync({
+    bool messageChanges = true,
+    bool includeDisposals = false,
+  }) {
     unawaited(() async {
       final currentOwnerId = await _sessionRepository.readCurrentOwnerId();
       if (currentOwnerId != null && currentOwnerId > 0) {
-        _scheduleOwnerSync(currentOwnerId, messageChanges: messageChanges);
+        _scheduleOwnerSync(
+          currentOwnerId,
+          messageChanges: messageChanges,
+          includeDisposals: includeDisposals,
+        );
       }
     }());
   }
 
-  void _scheduleOwnerSync(int ownerId, {bool messageChanges = false}) {
+  void _scheduleOwnerSync(
+    int ownerId, {
+    bool messageChanges = false,
+    bool includeDisposals = false,
+  }) {
     if (!_canSync || ownerId <= 0) return;
     _pendingOwnerIds.add(ownerId);
     if (messageChanges) _pendingMessageOwnerIds.add(ownerId);
+    if (includeDisposals) _pendingDisposalOwnerIds.add(ownerId);
     _syncTimer?.cancel();
     _syncTimer = Timer(const Duration(milliseconds: 300), () {
       if (!_canSync) {
         _pendingOwnerIds.clear();
         _pendingMessageOwnerIds.clear();
+        _pendingDisposalOwnerIds.clear();
         return;
       }
       final ids = Set<int>.from(_pendingOwnerIds);
       final messageIds = Set<int>.from(_pendingMessageOwnerIds);
+      final disposalIds = Set<int>.from(_pendingDisposalOwnerIds);
       _pendingOwnerIds.clear();
       _pendingMessageOwnerIds.clear();
+      _pendingDisposalOwnerIds.clear();
       for (final id in ids) {
-        unawaited(_syncOwner(id, messageChanges: messageIds.contains(id)));
+        unawaited(
+          _syncOwner(
+            id,
+            messageChanges: messageIds.contains(id),
+            includeDisposals: disposalIds.contains(id),
+          ),
+        );
       }
     });
   }
 
-  Future<void> _syncOwner(int ownerId, {bool messageChanges = false}) {
+  Future<void> _syncOwner(
+    int ownerId, {
+    bool messageChanges = false,
+    bool includeDisposals = false,
+  }) {
     if (!_canSync) {
       _ownerResyncRequested.remove(ownerId);
       _ownerMessageResyncRequested.remove(ownerId);
+      _ownerDisposalResyncRequested.remove(ownerId);
       return Future<void>.value();
     }
     final existing = _syncInFlightByOwner[ownerId];
     if (existing != null) {
       _ownerResyncRequested.add(ownerId);
       if (messageChanges) _ownerMessageResyncRequested.add(ownerId);
+      if (includeDisposals) _ownerDisposalResyncRequested.add(ownerId);
       return existing;
     }
     final sync = () async {
       try {
         await _sessionRepository.loadChanges(ownerId: ownerId);
-        await _sessionRepository.syncDisposals(ownerId: ownerId);
+        if (includeDisposals) {
+          await _sessionRepository.syncDisposals(ownerId: ownerId);
+        }
         if (messageChanges) await _messageRepository.loadChanges(ownerId: ownerId);
       } catch (error) {
         debugPrint(
@@ -592,8 +631,13 @@ class RealtimeSyncCoordinator {
         _syncInFlightByOwner.remove(ownerId);
         final resync = _ownerResyncRequested.remove(ownerId);
         final msgResync = _ownerMessageResyncRequested.remove(ownerId);
+        final dispResync = _ownerDisposalResyncRequested.remove(ownerId);
         if (resync && _canSync) {
-          _scheduleOwnerSync(ownerId, messageChanges: msgResync);
+          _scheduleOwnerSync(
+            ownerId,
+            messageChanges: msgResync,
+            includeDisposals: dispResync,
+          );
         }
       }
     });

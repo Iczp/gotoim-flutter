@@ -112,11 +112,19 @@ class SessionListController extends ChangeNotifier {
             event.command == SignalRCommand.messageForwarded) {
           _applyOptimisticOtherOwnerBadges(event);
         }
-        _scheduleRemoteChanges();
+        // Session/message changes are pulled once by RealtimeSyncCoordinator and
+        // propagated through SessionChangeBus; avoid duplicating /changes calls here.
+        if (event.command == SignalRCommand.messageBadgeUpdated) {
+          _scheduleOverviewRefresh();
+        }
       }
     });
     _changeSubscription = _changeBus.events.listen((event) {
-      if (event.ownerId == _currentOwner?.id) _scheduleLocalReload();
+      if (event.ownerId == _currentOwner?.id) {
+        _scheduleLocalReload();
+      } else {
+        _scheduleOverviewRefresh();
+      }
     });
     _friendPresenceStore.addListener(_syncOnlineDevicesFromPresence);
     _syncAiRunsFromBus();
@@ -153,6 +161,7 @@ class SessionListController extends ChangeNotifier {
   final Set<String> _visibleAiSessionUnitIds = <String>{};
   Timer? _localReloadTimer;
   Timer? _remoteChangeTimer;
+  Timer? _overviewRefreshTimer;
   Timer? _onlineDevicesReloadTimer;
   Timer? _aiRecoveryTimer;
   int _aiRecoveryRequestVersion = 0;
@@ -616,6 +625,7 @@ class SessionListController extends ChangeNotifier {
     _aiStreamSubscription.cancel();
     _localReloadTimer?.cancel();
     _remoteChangeTimer?.cancel();
+    _overviewRefreshTimer?.cancel();
     _onlineDevicesReloadTimer?.cancel();
     _aiRecoveryTimer?.cancel();
     super.dispose();
@@ -843,16 +853,12 @@ class SessionListController extends ChangeNotifier {
     if (changed) notifyListeners();
   }
 
-  void _scheduleRemoteChanges() {
-    _remoteChangeTimer?.cancel();
-    _remoteChangeTimer = Timer(const Duration(milliseconds: 250), () async {
-      if (_currentOwner == null || _isRefreshing) return;
-      try {
-        await refreshChanges();
-      } catch (_) {
-        // refreshChanges already exposes the error to diagnostics/UI.
-      }
-    });
+  void _scheduleOverviewRefresh() {
+    _overviewRefreshTimer?.cancel();
+    _overviewRefreshTimer = Timer(
+      const Duration(milliseconds: 1200),
+      () => unawaited(refreshOverview()),
+    );
   }
 
   Future<void> selectOwner(ChatOwner owner) async {
