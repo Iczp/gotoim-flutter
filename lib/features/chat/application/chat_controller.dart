@@ -1738,7 +1738,9 @@ class ChatController extends ChangeNotifier implements ChatComposerController {
         _lastSubmittedReadMessageId! >= messageId) {
       return;
     }
-    if (friend?.readMessageId != null && friend!.readMessageId! >= messageId) {
+    if (friend?.readMessageId != null &&
+        friend!.readMessageId! >= messageId &&
+        (friend?.unreadCount ?? 0) == 0) {
       _lastSubmittedReadMessageId = friend!.readMessageId;
       return;
     }
