@@ -2128,6 +2128,7 @@ class MessageRepository {
       _checkActive();
       if (history.items.isEmpty) return await commitProbeFallback();
 
+      var gapLowerBound = minId;
       if (validProbe.isNotEmpty) {
         await _dao.upsertAll(validProbe);
         await _piggybackSenders(ownerId, sessionUnitId, validProbe);
@@ -2135,6 +2136,9 @@ class MessageRepository {
           minId,
           (max, m) => (m.serverId ?? 0) > max ? m.serverId! : max,
         );
+        if (maxProbe > gapLowerBound) {
+          gapLowerBound = maxProbe;
+        }
         await _dao.recordCoverageSegment(
           ownerId,
           sessionUnitId,
@@ -2164,6 +2168,17 @@ class MessageRepository {
         );
         await _dao.writeMessageWatermark(ownerId, sessionUnitId, maxHist);
       }
+      if (minHist > gapLowerBound + 1) {
+        unawaited(
+          _backfillGapRange(
+            ownerId: ownerId,
+            sessionUnitId: sessionUnitId,
+            lowerBoundId: gapLowerBound,
+            upperCursorId: minHist,
+            pageSize: pageSize,
+          ),
+        );
+      }
       final tail = await _catchUpTailAfterSync(
         ownerId: ownerId,
         sessionUnitId: sessionUnitId,
@@ -2180,6 +2195,61 @@ class MessageRepository {
     } catch (e) {
       debugPrint('[syncLatestOnEnter][history-fallback] $e');
       return await commitProbeFallback();
+    }
+  }
+
+  Future<void> _backfillGapRange({
+    required int ownerId,
+    required String sessionUnitId,
+    required int lowerBoundId,
+    required int upperCursorId,
+    int pageSize = 30,
+  }) async {
+    if (_disposed || upperCursorId <= lowerBoundId + 1) return;
+    final key = '$ownerId:$sessionUnitId';
+    if (!_recoveringGaps.add(key)) return;
+    try {
+      const maxGapBackfillPages = 20;
+      var cursor = upperCursorId;
+      for (var pageIndex = 0; pageIndex < maxGapBackfillPages; pageIndex++) {
+        if (_disposed) break;
+        late final dynamic page;
+        try {
+          page = await _api.history(
+            ownerId: ownerId,
+            sessionUnitId: sessionUnitId,
+            limit: pageSize,
+            maxMessageId: cursor,
+          );
+        } catch (e) {
+          debugPrint('[backfillGapRange][error] cursor=$cursor error=$e');
+          break;
+        }
+        final List<ChatMessage> items = page.items;
+        if (_disposed || items.isEmpty) break;
+        await _dao.upsertAll(items);
+        await _piggybackSenders(ownerId, sessionUnitId, items);
+        final pageMin = items
+            .map((m) => m.serverId ?? 0)
+            .where((id) => id > 0)
+            .fold<int>(0, (a, b) => a == 0 || b < a ? b : a);
+        final bool hasMore = page.hasMore ?? items.length >= pageSize;
+        if (pageMin > 0) {
+          await _dao.recordCoverageSegment(
+            ownerId,
+            sessionUnitId,
+            min: hasMore ? pageMin : 0,
+            max: cursor,
+            earliest: !hasMore,
+          );
+        }
+        if (pageMin <= 0 || pageMin >= cursor || pageMin <= lowerBoundId || !hasMore) {
+          break;
+        }
+        cursor = pageMin;
+      }
+    } finally {
+      _recoveringGaps.remove(key);
     }
   }
 
