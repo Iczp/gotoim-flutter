@@ -107,6 +107,15 @@ class UnifiedDatabase {
       'UPDATE Messages SET score = serverId WHERE serverId IS NOT NULL AND serverId >= ? AND score != serverId',
       const <Object?>[1000000000000],
     );
+    // 启动恢复：将异常中断遗留的 sending 状态修正，已有 serverId 恢复为 sent，否则改为 failed 允许重发或删除
+    await executor.runUpdate(
+      "UPDATE Messages SET state = 'sent' WHERE state = 'sending' AND serverId IS NOT NULL",
+      const <Object?>[],
+    );
+    await executor.runUpdate(
+      "UPDATE Messages SET state = 'failed' WHERE state = 'sending' AND serverId IS NULL",
+      const <Object?>[],
+    );
 
     final current = details.versionBefore ?? 0;
     final stateColumns = await executor.runSelect(
