@@ -40,7 +40,7 @@ class DesktopDockRail extends ConsumerWidget {
     final currentOwner = sessionController.currentOwner;
     final otherUnread = sessionController.otherUnreadCount;
     final otherImmersed = sessionController.otherImmersedCount;
-    final totalUnread = sessionController.totalUnreadCount;
+    final currentUnread = sessionController.currentOwnerUnreadCount;
     final socialUnread = ref.watch(
       socialNotificationsProvider.select((s) => s.unreadCount),
     );
@@ -159,7 +159,7 @@ class DesktopDockRail extends ConsumerWidget {
                         activeIcon: Icons.chat_bubble_rounded,
                         label: '消息',
                         isSelected: selected == HomeSection.messages,
-                        badgeCount: totalUnread,
+                        badgeCount: currentUnread,
                         onTap: () => onSelected(HomeSection.messages),
                       ),
                       const SizedBox(height: 10),

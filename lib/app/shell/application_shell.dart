@@ -535,7 +535,7 @@ class _HomeNavigationBar extends ConsumerWidget {
     final isDark = theme.brightness == Brightness.dark;
     final bottomSafe = MediaQuery.paddingOf(context).bottom;
     final totalUnread =
-        ref.watch(sessionListControllerProvider).totalUnreadCount;
+        ref.watch(sessionListControllerProvider).currentOwnerUnreadCount;
     // 微信风格毛玻璃背景：半透明底色让 BackdropFilter 模糊效果可见
     // alpha ≈ 0xA8 (66%) — 足够透光看到滑过内容的模糊，又不至于完全透明
     final glassColor =

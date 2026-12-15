@@ -173,6 +173,10 @@ class SessionListController extends ChangeNotifier {
   late SignalRConnectionState _connectionState;
   int _focusUnreadRequest = 0;
   SessionTabKey _activeTab = SessionTabKey.all;
+  int? _currentOwnerServerUnread;
+  int? _currentOwnerServerImmersed;
+  int _lastLoadedUnread = 0;
+  int _lastLoadedImmersed = 0;
 
   List<SessionSummary> get sessions => List.unmodifiable(_sessions);
   SessionTabKey get activeTab => _activeTab;
@@ -298,18 +302,24 @@ class SessionListController extends ChangeNotifier {
       _connectionState == SignalRConnectionState.connected;
   int get focusUnreadRequest => _focusUnreadRequest;
 
-  /// 当前身份的实时未读数（来自会话列表非免打扰会话）。
-  int get currentOwnerUnreadCount => _sessions
+  int get _loadedSessionsUnreadCount => _sessions
       .where((s) => !s.isImmersed)
       .fold(0, (sum, s) => sum + s.unreadCount);
 
-  /// 当前身份的实时免打扰未读数。
-  int get currentOwnerImmersedCount => _sessions
+  int get _loadedSessionsImmersedCount => _sessions
       .where((s) => s.isImmersed)
       .fold(0, (sum, s) => sum + s.unreadCount);
 
-  /// 所有身份未读总和，用于「消息」Tab 角标。
-  /// 当前身份使用活跃会话列表的实时未读数，其他身份使用各自身份的未读数。
+  /// 当前身份的未读总数：以服务端 Overview 为校对基线，日常变更由本地增量 delta 即时维护。
+  int get currentOwnerUnreadCount =>
+      _currentOwnerServerUnread ?? _loadedSessionsUnreadCount;
+
+  /// 当前身份的免打扰未读总数。
+  int get currentOwnerImmersedCount =>
+      _currentOwnerServerImmersed ?? _loadedSessionsImmersedCount;
+
+  /// 所有身份未读总和，用于系统托盘与全局快捷唤起。
+  /// 当前身份使用当前身份实时未读数，其他身份使用服务端 Overview + 跨身份乐观增量。
   int get totalUnreadCount {
     final currentId = _currentOwner?.id;
     var total = 0;
@@ -474,6 +484,10 @@ class SessionListController extends ChangeNotifier {
         await _repository.saveCurrentOwnerId(_currentOwner!.id);
         unawaited(_friendPresenceStore.activateOwner(_currentOwner!.id));
         await _loadNextPageInternal(reset: _sessions.isEmpty);
+        _applyServerOverviewBaseline(
+          unread: _currentOwner!.unreadCount,
+          immersed: _currentOwner!.immersedCount,
+        );
         _syncCurrentOwnerUnread();
         _remoteInitialized = true;
       }
@@ -647,8 +661,38 @@ class SessionListController extends ChangeNotifier {
     });
   }
 
-  /// 实时同步当前身份的未读数与免打扰未读数至 _owners 与 _currentOwner。
+  /// 记录服务端 Overview 返回的当前身份未读校对基线。
+  void _applyServerOverviewBaseline({
+    required int unread,
+    required int immersed,
+  }) {
+    _currentOwnerServerUnread = unread < 0 ? 0 : unread;
+    _currentOwnerServerImmersed = immersed < 0 ? 0 : immersed;
+    _lastLoadedUnread = _loadedSessionsUnreadCount;
+    _lastLoadedImmersed = _loadedSessionsImmersedCount;
+  }
+
+  /// 实时同步当前身份的未读数与免打扰未读数至 _owners 与 _currentOwner（本地增量 delta，不触发服务端请求）。
   void _syncCurrentOwnerUnread() {
+    final loadedUnread = _loadedSessionsUnreadCount;
+    final loadedImmersed = _loadedSessionsImmersedCount;
+
+    if (_currentOwnerServerUnread != null) {
+      final delta = loadedUnread - _lastLoadedUnread;
+      final next = _currentOwnerServerUnread! + delta;
+      _currentOwnerServerUnread = next < loadedUnread ? loadedUnread : next;
+      if (_currentOwnerServerUnread! < 0) _currentOwnerServerUnread = 0;
+    }
+    if (_currentOwnerServerImmersed != null) {
+      final delta = loadedImmersed - _lastLoadedImmersed;
+      final next = _currentOwnerServerImmersed! + delta;
+      _currentOwnerServerImmersed =
+          next < loadedImmersed ? loadedImmersed : next;
+      if (_currentOwnerServerImmersed! < 0) _currentOwnerServerImmersed = 0;
+    }
+    _lastLoadedUnread = loadedUnread;
+    _lastLoadedImmersed = loadedImmersed;
+
     final currentId = _currentOwner?.id;
     if (currentId == null || _owners.isEmpty) return;
     final liveUnread = currentOwnerUnreadCount;
@@ -678,13 +722,20 @@ class SessionListController extends ChangeNotifier {
     }
   }
 
-  /// 刷新服务端 Overview 角标概况（更新包括其他身份在内的未读数）。
+  /// 刷新服务端 Overview 角标概况（以服务端 Redis 为权威源校对所有身份未读数）。
   Future<void> refreshOverview() async {
     if (_owners.isEmpty) return;
     try {
       final badges = await _repository.loadOverviewBadges();
       if (_owners.isEmpty) return;
       final currentId = _currentOwner?.id;
+      final currentBadge = currentId != null ? badges[currentId] : null;
+      if (currentBadge != null) {
+        _applyServerOverviewBaseline(
+          unread: currentBadge.unread,
+          immersed: currentBadge.immersed,
+        );
+      }
       final liveUnread = currentOwnerUnreadCount;
       final liveImmersed = currentOwnerImmersedCount;
 
@@ -819,6 +870,10 @@ class SessionListController extends ChangeNotifier {
     _sessions
       ..clear()
       ..addAll(cached);
+    _applyServerOverviewBaseline(
+      unread: owner.unreadCount,
+      immersed: owner.immersedCount,
+    );
     _hasMore = true;
     _totalCount = null;
     _error = null;
@@ -830,6 +885,7 @@ class SessionListController extends ChangeNotifier {
     notifyListeners();
     try {
       await _loadNextPageInternal(reset: cached.isEmpty);
+      unawaited(refreshOverview());
     } catch (error) {
       debugPrint(
         '[selectOwner][remote-failed] ownerId=${owner.id} error=$error',
