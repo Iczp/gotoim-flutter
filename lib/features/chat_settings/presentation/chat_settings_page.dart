@@ -22,6 +22,7 @@ import '../../group_management/application/group_management_controller.dart';
 import '../../group_management/data/group_management_api.dart';
 import '../../group_management/presentation/group_management_page.dart';
 import '../../announcement/presentation/announcement_list_page.dart';
+import '../../chat/application/chat_controller.dart';
 import '../application/chat_settings_controller.dart';
 import '../data/models/chat_member.dart';
 import 'chat_background_page.dart';
@@ -56,6 +57,7 @@ class ChatSettingsPage extends ConsumerStatefulWidget {
 class _ChatSettingsPageState extends ConsumerState<ChatSettingsPage> {
   late final ChatSettingsController controller;
   RoomManagementSettings? _roomMgmtSettings;
+  bool _resyncing = false;
 
   @override
   void initState() {
@@ -441,6 +443,12 @@ class _ChatSettingsPageState extends ConsumerState<ChatSettingsPage> {
                     ),
                   ], title: '通知与管理'),
                   _section(<Widget>[
+                    Cell(
+                      icon: const Icon(Icons.sync_outlined),
+                      title: _resyncing ? '正在同步校准...' : '同步校准聊天记录',
+                      showArrow: !_resyncing,
+                      onTap: _resyncing ? null : _handleResyncMessages,
+                    ),
                     Cell(
                       icon: const Icon(
                         Icons.cleaning_services_outlined,
@@ -880,6 +888,28 @@ class _ChatSettingsPageState extends ConsumerState<ChatSettingsPage> {
     } catch (error) {
       if (mounted) {
         showToast('删除背景失败：$error', type: ToastType.error);
+      }
+    }
+  }
+
+  Future<void> _handleResyncMessages() async {
+    if (_resyncing) return;
+    setState(() => _resyncing = true);
+    try {
+      await ref.read(messageRepositoryProvider).resyncSessionMessages(
+            ownerId: widget.ownerId,
+            sessionUnitId: widget.sessionUnitId,
+          );
+      if (mounted) {
+        showToast('已完成聊天记录校准');
+      }
+    } catch (error) {
+      if (mounted) {
+        showToast('校准失败：$error', type: ToastType.error);
+      }
+    } finally {
+      if (mounted) {
+        setState(() => _resyncing = false);
       }
     }
   }

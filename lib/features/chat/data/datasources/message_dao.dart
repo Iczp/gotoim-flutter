@@ -285,6 +285,18 @@ class MessageDao {
     return bounded;
   }
 
+  /// 清除指定会话的历史覆盖段缓存（不删除任何已保存消息）。
+  Future<void> clearSessionCoverage(int owner, String unit) async {
+    await _database.deleteSettingsByGroupAndPrefix(
+      group: 'message-coverage',
+      prefix: _segmentsKey(owner, unit),
+    );
+    await _database.deleteSettingsByGroupAndPrefix(
+      group: 'message-history',
+      prefix: _historyPrefix(owner, unit),
+    );
+  }
+
   Future<CoverageSegment?> getHeadCoverageSegment(
     int owner,
     String unit,
