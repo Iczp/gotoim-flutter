@@ -2346,12 +2346,12 @@ class MessageRepository {
   int? _asInt(Object? value) =>
       value is num ? value.toInt() : int.tryParse('$value');
 
-  /// 清除指定会话的本地覆盖段缓存并立即从服务端重拉最新权威消息校准（不删除本地消息）。
+  /// 清除指定会话的本机已同步消息与覆盖段缓存，并立即从服务端重拉最新权威消息校准（不触碰服务端历史游标）。
   Future<MessageLatestSyncResult> resyncSessionMessages({
     required int ownerId,
     required String sessionUnitId,
   }) async {
-    await _dao.clearSessionCoverage(ownerId, sessionUnitId);
+    await _dao.clearSyncedSessionMessages(ownerId, sessionUnitId);
     final result = await syncLatestOnEnter(
       ownerId: ownerId,
       sessionUnitId: sessionUnitId,

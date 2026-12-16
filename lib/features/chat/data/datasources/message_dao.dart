@@ -297,6 +297,13 @@ class MessageDao {
     );
   }
 
+  /// 仅清除本机已同步的服务端消息与游标（保留本地待发/失败消息，不触碰服务端历史游标）。
+  Future<void> clearSyncedSessionMessages(int owner, String unit) async {
+    await _database.deleteSyncedSessionMessages(owner, unit);
+    await clearSessionCoverage(owner, unit);
+    await writeMessageWatermark(owner, unit, 0);
+  }
+
   Future<CoverageSegment?> getHeadCoverageSegment(
     int owner,
     String unit,

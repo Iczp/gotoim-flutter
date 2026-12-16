@@ -983,6 +983,17 @@ class UnifiedDatabase {
     }
   }
 
+  Future<void> deleteSyncedSessionMessages(
+    int ownerId,
+    String sessionUnitId,
+  ) async {
+    await initialize();
+    await _connection.runDelete(
+      'DELETE FROM Messages WHERE ownerId = ? AND sessionUnitId = ? COLLATE NOCASE AND serverId IS NOT NULL',
+      <Object?>[ownerId, sessionUnitId],
+    );
+  }
+
   Future<void> upsertMessageRows(List<Map<String, Object?>> rows) async {
     if (rows.isEmpty) return;
     await initialize();
