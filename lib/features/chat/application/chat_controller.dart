@@ -936,14 +936,26 @@ class ChatController extends ChangeNotifier implements ChatComposerController {
         if (!_viewingLatest && _messages.isNotEmpty) {
           final knownServerIds =
               _messages.map((m) => m.serverId).whereType<int>().toSet();
+          final maxLoadedServerId = _messages
+              .map((m) => m.serverId)
+              .whereType<int>()
+              .fold<int?>(null, (a, b) => a == null || b > a ? b : a);
           final unseenCount =
               syncRes.items
                   .where(
-                    (m) => m.serverId != null && !knownServerIds.contains(m.serverId),
+                    (m) =>
+                        m.serverId != null &&
+                        !m.isMine &&
+                        !m.isRollbacked &&
+                        !knownServerIds.contains(m.serverId) &&
+                        (maxLoadedServerId == null ||
+                            m.serverId! > maxLoadedServerId),
                   )
                   .length;
-          newMessageCount += unseenCount > 0 ? unseenCount : 1;
-          hasUncountedNewMessages = true;
+          if (unseenCount > 0) {
+            newMessageCount += unseenCount;
+            hasUncountedNewMessages = true;
+          }
           return;
         }
         _listEpoch++;
@@ -1869,15 +1881,23 @@ class ChatController extends ChangeNotifier implements ChatComposerController {
         : null;
     if (_isDisposed) return;
     int? minLoadedServerScore;
-    if (affected.isEmpty) {
-      for (final item in _messages) {
-        if (item.serverId != null &&
+    int? maxLoadedServerId;
+    int? maxLoadedScore;
+    for (final item in _messages) {
+      if (item.serverId != null) {
+        if (affected.isEmpty &&
             (minLoadedServerScore == null || item.score < minLoadedServerScore)) {
           minLoadedServerScore = item.score;
         }
+        if (maxLoadedServerId == null || item.serverId! > maxLoadedServerId) {
+          maxLoadedServerId = item.serverId;
+        }
+      }
+      if (maxLoadedScore == null || item.score > maxLoadedScore) {
+        maxLoadedScore = item.score;
       }
     }
-    var receivedIncoming = false;
+    var incomingCount = 0;
     for (final message in latest) {
       final known = _messages.any(
         (item) =>
@@ -1899,8 +1919,12 @@ class ChatController extends ChangeNotifier implements ChatComposerController {
           message.score < minLoadedServerScore) {
         continue;
       }
-      if (!known && !message.isMine && !message.isRollbacked) {
-        receivedIncoming = true;
+      final isNewerThanLoaded = _messages.isEmpty ||
+          (maxLoadedServerId != null && message.serverId != null
+              ? message.serverId! > maxLoadedServerId
+              : maxLoadedScore == null || message.score > maxLoadedScore);
+      if (!known && !message.isMine && !message.isRollbacked && isNewerThanLoaded) {
+        incomingCount++;
         _markLiveMessageForAnimation(message.localId);
       }
       _replaceMessage(message);
@@ -1909,7 +1933,8 @@ class ChatController extends ChangeNotifier implements ChatComposerController {
         _aiStreamChangeBus.removeBySourceMessageId(message.quoteMessageId!);
       }
     }
-    if (receivedIncoming && !_viewingLatest) newMessageCount++;
+    final receivedIncoming = incomingCount > 0;
+    if (receivedIncoming && !_viewingLatest) newMessageCount += incomingCount;
     notifyListeners();
     if (receivedIncoming && _viewingLatest) unawaited(markLatestRead());
   }
