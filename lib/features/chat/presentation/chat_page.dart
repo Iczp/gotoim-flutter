@@ -171,6 +171,7 @@ class _ChatPageState extends ConsumerState<ChatPage>
 
   /// 消息列表滚动控制器
   final ScrollController _scrollController = ScrollController();
+  int _lastScrollToBottomSeq = 0;
 
   /// 页面 Scaffold 状态 Key（用于桌面端展开右侧设置抽屉）
   final GlobalKey<ScaffoldState> _scaffoldKey = GlobalKey<ScaffoldState>();
@@ -246,6 +247,25 @@ class _ChatPageState extends ConsumerState<ChatPage>
       sessionUnitId: widget.sessionUnitId,
       initialTitle: widget.title,
     )..initialize();
+    controller.addListener(_handleControllerScrollRequest);
+  }
+
+  void _handleControllerScrollRequest() {
+    final seq = controller.scrollToBottomSeq;
+    if (seq == _lastScrollToBottomSeq) return;
+    _lastScrollToBottomSeq = seq;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || !_scrollController.hasClients) return;
+      if (_scrollController.offset > 0) {
+        unawaited(
+          _scrollController.animateTo(
+            0,
+            duration: const Duration(milliseconds: 220),
+            curve: Curves.easeOut,
+          ),
+        );
+      }
+    });
   }
 
   @override
@@ -261,6 +281,7 @@ class _ChatPageState extends ConsumerState<ChatPage>
     _floatingWindowManager.close(_appearanceWindowId);
     _activeChatRegistry.leaveChat(widget.sessionUnitId);
     unawaited(_audioPlayback.stop());
+    controller.removeListener(_handleControllerScrollRequest);
     controller.dispose();
     _quoteHighlightTimer?.cancel();
     input.dispose();

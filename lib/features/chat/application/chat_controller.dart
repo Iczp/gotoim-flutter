@@ -239,7 +239,9 @@ class ChatController extends ChangeNotifier implements ChatComposerController {
   bool selectionMode = false;
   int newMessageCount = 0;
   bool hasUncountedNewMessages = false;
+  int scrollToBottomSeq = 0;
   bool _viewingLatest = true;
+  bool _hasBufferedIncomingWhileViewingHistory = false;
   int? _lastSubmittedReadMessageId;
   int? _initialUnreadDividerMessageId;
   final Set<String> selectedLocalIds = <String>{};
@@ -1817,13 +1819,21 @@ class ChatController extends ChangeNotifier implements ChatComposerController {
       hasMore = page.hasMore;
     }
     _viewingLatest = true;
+    _hasBufferedIncomingWhileViewingHistory = false;
     clearNewMessageCount();
   }
 
   void setViewingLatest(bool value) {
     if (_viewingLatest == value) return;
     _viewingLatest = value;
-    if (value) clearNewMessageCount();
+    if (value) {
+      if (_hasBufferedIncomingWhileViewingHistory) {
+        _hasBufferedIncomingWhileViewingHistory = false;
+        unawaited(jumpToLatest());
+      } else {
+        clearNewMessageCount();
+      }
+    }
   }
 
   Future<void> _flushDeferredLiveMessages() async {
@@ -1925,6 +1935,10 @@ class ChatController extends ChangeNotifier implements ChatComposerController {
               : maxLoadedScore == null || message.score > maxLoadedScore);
       if (!known && !message.isMine && !message.isRollbacked && isNewerThanLoaded) {
         incomingCount++;
+        if (!_viewingLatest) {
+          _hasBufferedIncomingWhileViewingHistory = true;
+          continue;
+        }
         _markLiveMessageForAnimation(message.localId);
       }
       _replaceMessage(message);
@@ -2353,6 +2367,16 @@ class ChatController extends ChangeNotifier implements ChatComposerController {
     );
     if (index < 0) {
       _messages.insert(0, value);
+      if (value.state == 'sending') {
+        scrollToBottomSeq++;
+        _viewingLatest = true;
+        newMessageCount = 0;
+        hasUncountedNewMessages = false;
+        if (_hasBufferedIncomingWhileViewingHistory) {
+          _hasBufferedIncomingWhileViewingHistory = false;
+          unawaited(jumpToLatest());
+        }
+      }
     } else {
       _messages[index] = _retainRollbackState(value, _messages[index]);
     }
