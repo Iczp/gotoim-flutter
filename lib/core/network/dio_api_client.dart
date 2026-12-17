@@ -419,12 +419,18 @@ class DioApiClient implements ApiClient {
             : data is Map && data['error_description'] != null
             ? data['error_description'].toString()
             : error.message ?? 'Network request failed';
+    final statusCode = error.response?.statusCode;
     final retrySeconds = int.tryParse(
       error.response?.headers.value("retry-after") ?? "",
     );
+    final friendlyMessage = statusCode == 429
+        ? (retrySeconds != null && retrySeconds > 0
+            ? '当前服务繁忙，请 $retrySeconds 秒后重试'
+            : '当前服务繁忙（请求过于频繁），请稍后重试')
+        : message;
     return ApiException(
-      message,
-      statusCode: error.response?.statusCode,
+      friendlyMessage,
+      statusCode: statusCode,
       code: responseError is Map ? responseError['code']?.toString() : null,
       retryAfter: retrySeconds == null ? null : Duration(seconds: retrySeconds),
     );
