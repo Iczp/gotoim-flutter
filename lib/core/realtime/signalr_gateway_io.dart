@@ -73,7 +73,8 @@ class SignalRNetcoreGateway implements SignalRGateway {
 
   void _scheduleRetry() {
     if (!_connectionRequested || _retryTimer != null) return;
-    _retryTimer = Timer(retryInterval, () {
+    final jitterMs = (retryInterval.inMilliseconds * (0.75 + (DateTime.now().microsecond % 500) / 1000.0)).round();
+    _retryTimer = Timer(Duration(milliseconds: jitterMs), () {
       _retryTimer = null;
       if (!_connectionRequested) return;
       unawaited(connect().catchError((Object _) {}));
@@ -559,6 +560,21 @@ class SignalRNetcoreGateway implements SignalRGateway {
         : arguments.first;
     final envelope = _asMap(value);
     final commandValue = envelope?['command']?.toString();
+    if (commandValue == 'created@message.batch' && envelope?['payload'] is List) {
+      final batchItems = envelope!['payload'] as List;
+      for (final item in batchItems) {
+        if (item is Map) {
+          _onReceivedMessage(<Object?>[
+            <String, dynamic>{
+              ...envelope,
+              'command': 'created@message',
+              'payload': item,
+            },
+          ]);
+        }
+      }
+      return;
+    }
     final now = DateTime.now();
     _lastReceivedAt = now;
     debugPrint(
