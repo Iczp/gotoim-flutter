@@ -426,10 +426,46 @@ class SessionListController extends ChangeNotifier {
       );
   }
 
-  void requestFocusUnread() {
-    if (!tabFilteredSessions.any((session) => session.unreadCount > 0)) return;
-    _focusUnreadRequest++;
-    notifyListeners();
+  Future<void> requestFocusUnread() async {
+    if (tabFilteredSessions.any((session) => session.unreadCount > 0)) {
+      _focusUnreadRequest++;
+      notifyListeners();
+      return;
+    }
+
+    final ownerId = _currentOwner?.id;
+    if (ownerId == null || currentOwnerUnreadCount <= 0) {
+      return;
+    }
+
+    try {
+      final unreadItems = await _repository.syncUnreadFriends(ownerId);
+      if (unreadItems.isNotEmpty) {
+        final byId = <String, SessionSummary>{
+          for (final item in _sessions) item.id: item,
+        };
+        for (final item in unreadItems) {
+          byId[item.id] = item;
+        }
+        _sessions
+          ..clear()
+          ..addAll(byId.values);
+        _currentOwnerServerUnread = _loadedSessionsUnreadCount;
+        if (tabFilteredSessions.any((session) => session.unreadCount > 0)) {
+          _focusUnreadRequest++;
+        }
+        notifyListeners();
+        return;
+      }
+
+      // 服务端 view=7 返回空：说明当前身份已无未读会话，校准残留角标为 0
+      _currentOwnerServerUnread = _loadedSessionsUnreadCount;
+      notifyListeners();
+    } catch (error) {
+      debugPrint(
+        '[SessionListController][requestFocusUnread] fallback sync failed: $error',
+      );
+    }
   }
 
   Future<void> reconnectSignalR() => _signalRGateway.restart(fast: true);

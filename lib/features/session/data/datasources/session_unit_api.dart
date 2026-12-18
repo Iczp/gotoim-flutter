@@ -65,6 +65,7 @@ class SessionUnitApi {
     int? maxMessageId,
     int? maxScore,
     String? cursorId,
+    int? view,
   }) async {
     final response = await _apiClient.get<Map<String, dynamic>>(
       '/api/chat/session-unit-cache/friends',
@@ -74,6 +75,7 @@ class SessionUnitApi {
         if (maxMessageId != null) 'maxMessageId': maxMessageId,
         if (maxScore != null) 'maxScore': maxScore,
         if (cursorId != null) 'cursorId': cursorId,
+        if (view != null) 'view': view,
       },
     );
     return PagedResultDto<SessionSummary>.fromJson(

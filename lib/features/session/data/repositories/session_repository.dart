@@ -194,6 +194,24 @@ class SessionRepository {
     );
   }
 
+  /// 兜底拉取服务端有未读角标的会话（view=7: FriendViews.HasBadge），并持久化到本地。
+  Future<List<SessionSummary>> syncUnreadFriends(int ownerId) async {
+    final remote = await _api.getFriends(
+      ownerId: ownerId,
+      maxResultCount: 100,
+      view: 7,
+    );
+    if (remote.items.isEmpty) {
+      return const <SessionSummary>[];
+    }
+    final merged = await _mergeWithLocalSummaries(
+      ownerId: ownerId,
+      remote: remote.items,
+    );
+    await _dao.upsertAll(merged);
+    return merged;
+  }
+
   Future<List<SessionSummary>> loadLocalFriends({
     required int ownerId,
     SessionCursor? cursor,
